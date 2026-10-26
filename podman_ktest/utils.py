@@ -62,18 +62,41 @@ def get_archive(container, tarball_path, archive_path):
     _safe_print(f"GET {tarball_path} {elapsed}s")
 
 
+def _fix_log_newlines(log_path):
+    # I can't fix this any other way...
+    subprocess.run(["sed", "-i", "s/\r\r/\r/g", log_path], check=True)
+
+
 def log_container(log_path, container):
     """Write container logs to file or stdout."""
     if log_path:
+        # Flush every line: this runs in a daemon thread that may still be
+        # blocked in the follow stream when the process exits, and anything
+        # left in the file buffer at that point is lost.
         with open(log_path, "wb") as log_file:
             for line in container.logs(stream=True, stdout=True, stderr=True):
                 log_file.write(line)
+                log_file.flush()
 
-        # I can't fix this any other way...
-        subprocess.run(["sed", "-i", "s/\r\r/\r/g", log_path], check=True)
+        _fix_log_newlines(log_path)
     else:
         for line in container.logs(stream=True, stdout=True, stderr=True):
             print(line.decode("utf-8"), end="")
+
+
+def fetch_container_log(log_path, container):
+    """Overwrite log_path with the container's complete log in one request.
+
+    Used when the follow stream from log_container did not end after the
+    container exited, so the file may be short. The streamed bytes are a
+    prefix of the full log, so a late write from the stuck thread is
+    harmless.
+    """
+    with open(log_path, "wb") as log_file:
+        for frame in container.logs(stream=False, stdout=True, stderr=True):
+            log_file.write(frame)
+
+    _fix_log_newlines(log_path)
 
 
 def get_ccache_dir(shared_filesystem_path=None):

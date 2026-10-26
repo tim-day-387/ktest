@@ -18,7 +18,14 @@ from typing import Optional, Dict, List
 
 import podman
 
-from .utils import put_archive, get_archive, log_container, get_podman_socket
+from .utils import (
+    put_archive,
+    get_archive,
+    log_container,
+    fetch_container_log,
+    get_podman_socket,
+    _safe_print,
+)
 
 # Serialize container creation to avoid podman user namespace race condition
 # when multiple keep-id containers are created concurrently
@@ -207,6 +214,13 @@ class ContainerJob:
             environment=environment,
             remove=False,
             working_dir=self.working_dir,
+            # Keep container output out of journald. Rootless podman logs
+            # every container's stdout and its own events through the one
+            # user@UID.service, which journald rate-limits as a unit; a
+            # burst of failing builds dumping their logs at once then drops
+            # lines and container died events, and the journald log driver
+            # only ends a follow stream when it sees that died event.
+            log_config={"Type": "k8s-file"},
         )
         max_retries = 3
         for attempt in range(max_retries):
@@ -265,6 +279,17 @@ class ContainerJob:
             # Drain any remaining log output (30s is generous; stream should
             # already be at EOF since the container just exited).
             log_thread.join(timeout=30)
+
+            # If the follow stream never ended, the file holds only what
+            # arrived so far; replace it with the whole log in one request.
+            if log_thread.is_alive() and self.log_path:
+                _safe_print(
+                    f"log stream for {container.name} did not end; refetching"
+                )
+                try:
+                    fetch_container_log(self.log_path, container)
+                except Exception as e:
+                    _safe_print(f"refetching log for {container.name} failed: {e}")
 
             if self.get_ktest_out_archive:
                 get_archive(container, tarball_path, "/tmp/ktest-out")
