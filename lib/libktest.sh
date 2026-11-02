@@ -257,7 +257,7 @@ start_vm()
     if [[ $ktest_lustre_root == 1 ]]; then
 	# Lustre root filesystem - boot from Lustre mounted via loopback
 	kernelargs+=(root=/dev/lustre rw log_buf_len=8M)
-	kernelargs+=("lustreroot=$ktest_lustre_root_pool,device=$ktest_root_dev,fsname=$ktest_lustre_root_fsname")
+	kernelargs+=("lustreroot=$ktest_lustre_root_pool,fsname=$ktest_lustre_root_fsname")
     else
 	# Standard block device root filesystem
 	kernelargs+=(root=$ktest_root_dev rw log_buf_len=8M)

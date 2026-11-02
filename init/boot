@@ -3,7 +3,7 @@
 #
 # boot - hand control onward from the initramfs shell.
 
-default_cmdline='root=/dev/lustre rw lustreroot=rootfs,device=/dev/nvme1n1p1,fsname=dd961847 module_blacklist=nouveau audit=0 drm.panic_disabled=1'
+default_cmdline='root=/dev/lustre rw lustreroot=rootfs,fsname=dd961847 module_blacklist=nouveau audit=0 drm.panic_disabled=1'
 
 function usage() {
     cat <<EOF
@@ -21,7 +21,6 @@ The default cmdline is:
   $default_cmdline
 
 Options:
-  -d, --device DEV       lustreroot boot device (default /dev/nvme1n1p1)
   -f, --fsname NAME      lustre fsname (default dd961847)
   -m, --module-opt K=V   replace (or append) the cmdline token with key K,
                          e.g. -m module_blacklist=nouveau,amdgpu (repeatable)
@@ -34,7 +33,6 @@ function die() { echo "boot: $*" >&2; exit 1; }
 
 kernel=
 no_exec=false
-device=
 fsname=
 module_opts=()
 
@@ -42,7 +40,6 @@ while [[ $# -gt 0 ]]; do
     case $1 in
 	-h|--help)	 usage; exit 0 ;;
 	-n|--no-exec)	 no_exec=true ;;
-	-d|--device)	 [[ $# -ge 2 ]] || die "$1 needs a value"; device=$2; shift ;;
 	-f|--fsname)	 [[ $# -ge 2 ]] || die "$1 needs a value"; fsname=$2; shift ;;
 	-m|--module-opt) [[ $# -ge 2 ]] || die "$1 needs a value"; module_opts+=("$2"); shift ;;
 	-*)		 usage >&2; die "unknown option: $1" ;;
@@ -65,7 +62,6 @@ function build_cmdline() {
 	IFS=, read -ra parts <<<"${toks[i]#lustreroot=}"
 	for p in "${!parts[@]}"; do
 	    case ${parts[p]} in
-		device=*) [[ -z $device ]] || parts[p]=device=$device ;;
 		fsname=*) [[ -z $fsname ]] || parts[p]=fsname=$fsname ;;
 	    esac
 	done

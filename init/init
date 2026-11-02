@@ -6,8 +6,8 @@
 # ktest.bootnow on the kernel cmdline) mounts the root named on the cmdline
 # and execs the real init inside it:
 #
-#   root=<dev> [rootfstype=<fs>]                     block device root
-#   lustreroot=<pool>,device=<path>[,fsname=<name>]  local ZFS-backed Lustre
+#   root=<dev> [rootfstype=<fs>]       block device root
+#   lustreroot=<pool>[,fsname=<name>]  local ZFS-backed Lustre
 #
 # A failed boot returns to the shell; dmesg has the log.
 
@@ -86,7 +86,7 @@ function standard_root() {
 }
 
 function lustre_root() {
-    local spec parts part pool device= fsname=lustre
+    local spec parts part pool fsname=lustre
 
     # Discovery rejects the network= mount option; all targets are local.
     echo 1 > /sys/module/lnet/parameters/lnet_peer_discovery_disabled
@@ -96,19 +96,20 @@ function lustre_root() {
     pool=${parts[0]}
     for part in "${parts[@]:1}"; do
 	case $part in
-	    device=*) device=${part#*=} ;;
 	    fsname=*) fsname=${part#*=} ;;
+	    device=*) ;;	# older cmdlines named the disk; ignored
 	esac
     done
-    [[ -n $pool && -n $device && -n $fsname ]] ||
-	{ err "lustreroot=<pool>,device=<path>[,fsname=<name>]: empty field"; return 1; }
+    [[ -n $pool && -n $fsname ]] ||
+	{ err "lustreroot=<pool>[,fsname=<name>]: empty field"; return 1; }
 
-    info "pool=$pool device=$device fsname=$fsname"
+    info "pool=$pool fsname=$fsname"
 
-    # -d: look at the boot device only.  -N: don't mount datasets.  -f: the
+    # Import by name: zpool scans /dev for the labels, so the pool is found
+    # whatever the disk enumerates as.  -N: don't mount datasets.  -f: the
     # pool was likely last imported by the host.  Failure is fine on a retry
     # from the shell, where the pool is already imported.
-    run zpool import -N -f -d "$device" "$pool"
+    run zpool import -N -f "$pool"
 
     MOUNT_LUSTREROOT_FROM_INIT=1 mount.lustreroot "$fsname" "$pool" $NEWROOT
 }
