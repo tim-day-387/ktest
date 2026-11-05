@@ -361,6 +361,11 @@ function build_osd_zfs()
     # the variables config/Makefile.exports would have provided.  The cached
     # header is used verbatim as config.h: it is the same file the in-tree
     # modules were compiled against.
+    #
+    # kbuild runs on the top of the Lustre tree with LUSTRE_MODULE_SUBDIR
+    # set, as 'make lustre/osd-zfs' does: the top-level Kbuild supplies the
+    # Lustre include paths and force-includes config.h, and limits itself
+    # to that one directory.  Pointing M= at lustre/osd-zfs would skip it.
     if [[ -f "$ktest_lustre_source/lustre_config.h" ]]; then
 	echo "Using cached lustre_config.h for osd-zfs build"
 	rsync --archive -r --exclude=.git "$ktest_lustre_source" "$ktest_lustre_build"
@@ -368,7 +373,8 @@ function build_osd_zfs()
 	cp "$ktest_lustre_source/lustre_config.h" "$ktest_lustre_build/config.h"
 	check_file "$ktest_zfs_build/module/Module.symvers"
 	make -C "$ktest_kernel_build"				\
-	    M="$ktest_lustre_build/lustre/osd-zfs"		\
+	    M="$ktest_lustre_build"				\
+	    LUSTRE_MODULE_SUBDIR=lustre/osd-zfs			\
 	    -j"$ktest_njobs"					\
 	    CC="ccache $ktest_compiler"				\
 	    LLVM="$(map_clang_version)"				\
