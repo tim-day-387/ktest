@@ -39,7 +39,7 @@ git clone --depth 1 --branch "v${KVER}" https://git.kernel.org/pub/scm/linux/ker
 
 # Clone Lustre latest master
 echo "Cloning Lustre master branch..."
-git clone git://git.whamcloud.com/fs/lustre-release.git /home/ktest/git/lustre-release
+git clone https://review.whamcloud.com/fs/lustre-release /home/ktest/git/lustre-release
 
 # Clone OpenZFS (version from top-level META). qlkbuild builds it out-of-tree
 # (generate_zfs_patch) and bakes the result into the combined kernel, so it
