@@ -29,6 +29,10 @@ trap cleanup SIGTERM SIGINT
 echo "Fetching repositories..."
 
 su - ktest -c '
+# A failed clone must stop the container: the daemon would otherwise test
+# every patch against an empty tree and publish the failures.
+set -e
+
 # Create git directory
 mkdir -p /home/ktest/git
 
