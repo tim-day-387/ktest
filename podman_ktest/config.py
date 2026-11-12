@@ -135,10 +135,13 @@ make --quiet -j$(nproc) dkms-debs
         # On u26 the common headers package (linux-headers-X) sorts before
         # linux-headers-X-generic in configure's /usr/src/linux* glob but has
         # no generated/autoconf.h, so point configure at the -generic tree.
+        # The plain build enables the server so that the ldiskfs patch
+        # series is applied to the distro's ext4 (the image carries the
+        # ext4 sources in the headers tree).
         "build_script": """
 export HOME=/tmp
 ./autogen.sh
-./configure --disable-server --with-linux=$(ls -d /usr/src/linux-headers-*-generic)
+./configure --enable-server --with-linux=$(ls -d /usr/src/linux-headers-*-generic)
 make --quiet -j$(nproc)
 """,
         "package_script": """

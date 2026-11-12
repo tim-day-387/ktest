@@ -32,7 +32,29 @@ RUN apt-get update && apt-get install -y \
     module-assistant debhelper libsnmp-dev \
     mpi-default-dev curl libguestfs-tools \
     qemu-utils linux-image-generic ccache \
-    linux-headers-generic
+    linux-headers-generic linux-source
+
+# The headers package carries no ext4 sources, which ldiskfs is generated
+# from. Copy them out of the matching source package into the headers
+# tree, where configure looks ($LINUX/fs/ext4), and drop the rest.
+RUN hdr=$(ls -d /usr/src/linux-headers-*-generic) && \
+    src=$(ls /usr/src/linux-source-*/linux-source-*.tar.bz2) && \
+    hver=$(dpkg-query -W -f='${Version}' linux-headers-generic) && \
+    sver=$(dpkg-query -W -f='${Version}' linux-source) && \
+    [ "$hver" = "$sver" ] && \
+    tar -xf "$src" -C /tmp --wildcards '*/fs/ext4/*' && \
+    cp /tmp/linux-source-*/fs/ext4/* "$hdr/fs/ext4/" && \
+    rm -rf /tmp/linux-source-* && \
+    apt-get purge -y 'linux-source*' && rm -rf /usr/src/linux-source-*
+
+# ldiskfs needs the Lustre-patched e2fsprogs (ext2fs >= 1.47.3-wc2), which
+# Ubuntu does not ship
+ARG E2FS_REPO=https://downloads.lustre.software/deb/e2fsprogs-master-lustre-ubuntu-26
+RUN curl -fsS ${E2FS_REPO}/pubkey.gpg | \
+        gpg --dearmor -o /usr/share/keyrings/e2fsprogs-lustre.gpg && \
+    echo "deb [signed-by=/usr/share/keyrings/e2fsprogs-lustre.gpg] ${E2FS_REPO} resolute main" \
+        > /etc/apt/sources.list.d/e2fsprogs-lustre.list && \
+    apt-get update && apt-get install -y e2fsprogs libext2fs-dev comerr-dev
 
 # Purge this stuff
 RUN rm -rf /var/lib/apt/lists/*
