@@ -111,6 +111,12 @@ function lustre_root() {
     # from the shell, where the pool is already imported.
     run zpool import -N -f "$pool"
 
+    # Keep the pool trimmed.  A never-trimmed SSD ends up garbage-collecting
+    # on every sustained write, and with osd-zfs every fsync waits on the
+    # txg sync that stalls behind it.  The property persists, so this only
+    # matters the first time a pool boots through here; failure is logged.
+    run zpool set autotrim=on "$pool"
+
     MOUNT_LUSTREROOT_FROM_INIT=1 mount.lustreroot "$fsname" "$pool" $NEWROOT
 }
 

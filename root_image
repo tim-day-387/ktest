@@ -338,7 +338,9 @@ _create_lustre_image()
     fallocate -l "$IMAGE_SIZE" "$ktest_image".new
     chmod 644 "$ktest_image".new
 
-    zpool create -f "$LUSTRE_POOL" "$(_attach_lustre_image)"
+    # autotrim: discards reach the backing file as hole punches, keeping the
+    # image sparse, and a real disk behind the pool stays fast; see init.
+    zpool create -f -o autotrim=on "$LUSTRE_POOL" "$(_attach_lustre_image)"
 
     zfs create -o mountpoint=none "$LUSTRE_POOL/$LUSTRE_FSNAME-mgs_mdt"
     zfs create -o mountpoint=none "$LUSTRE_POOL/$LUSTRE_FSNAME-ost0"
