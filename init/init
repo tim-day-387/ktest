@@ -117,25 +117,24 @@ function lustre_root() {
 # The NVIDIA modules only talk to userland of the same driver release, so
 # mk_initramfs bundles the matching userland as a squashfs.  Overlay each
 # directory its .ktest-overlay manifest names onto the new root, payload on
-# top, with a tmpfs upperdir so the directories stay writable.
+# top.  The overlays have no upperdir, so those directories are read-only
+# in the booted system: a write there fails with EROFS rather than landing
+# in RAM and vanishing at the next boot.
 function overlay_nvidia_userland() {
     local payload=$SAVE/lib/nvidia/userland.squashfs
-    local mnt=$SAVE/nvidia overlay=$SAVE/nvidia-overlay
-    local dir target upper work n=0
+    local mnt=$SAVE/nvidia
+    local dir target
 
     [[ -e $payload ]] || return
 
-    mkdir -p "$mnt" "$overlay"
+    mkdir -p "$mnt"
     run mount -t squashfs -o loop,ro "$payload" "$mnt" || return
-    run mount -t tmpfs -o mode=0755 tmpfs "$overlay" || return
 
     while read -r dir; do
 	[[ -n $dir ]] || continue
-	target=$NEWROOT/$dir upper=$overlay/$n/upper work=$overlay/$n/work
-	n=$((n + 1))
-	mkdir -p "$target" "$upper" "$work"
-	run mount -t overlay -o "lowerdir=$mnt/$dir:$target,upperdir=$upper,workdir=$work" \
-	    overlay "$target"
+	target=$NEWROOT/$dir
+	mkdir -p "$target"
+	run mount -t overlay -o "lowerdir=$mnt/$dir:$target" overlay "$target"
     done < "$mnt/.ktest-overlay"
 
     info "overlaid NVIDIA userland"
