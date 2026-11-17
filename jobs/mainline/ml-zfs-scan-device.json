@@ -1,0 +1,17 @@
+{
+  "jobs": [
+    {
+      "name": "lustre_mainline",
+      "platform": "mainline",
+      "build": "tests/fs/lustre/scan-device.ktest",
+      "backing_storage": "zfs"
+    },
+    {
+      "name": "scan-device",
+      "platform": "mainline",
+      "run": "tests/fs/lustre/scan-device.ktest",
+      "backing_storage": "zfs",
+      "depends_on": ["lustre_mainline"]
+    }
+  ]
+}

@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
+
+#
+# Run the llapi_scan_device() tests (conf-sanity 300-305) with the Lustre
+# userland this job built: lfs, the scan_osd_*.so plugins and
+# llapi_scan_device_test are what is under test, so the root image's
+# will not do.
+#
+
+. "$(dirname "$(readlink -e "${BASH_SOURCE[0]}")")/lustre-libs.sh"
+
+require-lustre-kernel-config
+require-lustre-debug-kernel-config
+
+config-lustre-userland
+
+# qemu's hugepage faults stall in compaction on a fragmented host
+require-qemu-prepend "$ktest_dir/lib/no-thp"
+config-mem 10G
+config-timeout 3600
+
+test_scan_device()
+{
+    local only="${ONLY:-300 301 302 303 304 305}"
+    local rc=0
+
+    install_lustre_userland
+
+    # test-framework.sh takes a facet whose host does not resolve to this
+    # node as remote, and skips
+    getent hosts "$(hostname)" > /dev/null ||
+	echo "127.0.0.1 $(hostname)" >> /etc/hosts
+
+    echo "lfs: $LFS ($($LFS --version))"
+    ls -l "$(dirname "$(dirname "$lustre_tests_bin")")"/lustre/*.so || true
+    for so in scan_osd_zfs mount_osd_zfs; do
+	ldd "$lustre_tests_bin/../$so.so" 2>&1 | grep -E 'zfs|zpool|nvpair|not found' || true
+    done
+
+    if [[ "$FSTYPE" =~ "zfs" ]]; then
+	modprobe zfs
+	# a pool on a file vdev, as the test framework makes them
+	echo "zpool: $(command -v zpool)"
+	zpool version
+	truncate -s 256M /tmp/ktest-probe-vdev
+	zpool create ktest-probe /tmp/ktest-probe-vdev
+	zpool destroy ktest-probe
+	rm -f /tmp/ktest-probe-vdev
+    fi
+
+    # /init loaded LNet before any interface was up, so it has no tcp NI,
+    # and the test framework leaves a loaded LNet as it finds it.  Unload,
+    # so that the framework's own load configures it.
+    ip -br addr
+    "$LUSTRE_RMMOD" || true
+    lsmod | grep -E '^(lnet|libcfs|ksocklnd) ' || echo "LNet unloaded"
+
+    # every subtest, not only up to the first failure
+    FSTYPE="$FSTYPE" FAIL_ON_ERROR=false \
+	"$lustre_tests_bin/auster" -r -v conf-sanity --only "$only" 2>&1 |
+	tee /tmp/auster.out || rc=$?
+
+    # auster exits 0 whatever the subtests did
+    echo "=== subtest results ==="
+    grep -E '^(PASS|FAIL|SKIP) ' /tmp/auster.out || true
+    if grep -qE '^FAIL ' /tmp/auster.out; then
+	rc=1
+    fi
+
+    return $rc
+}
+
+main "$@"
