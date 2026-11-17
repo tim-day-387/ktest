@@ -46,7 +46,7 @@ echo "Cloning Lustre master branch..."
 git clone https://review.whamcloud.com/fs/lustre-release /home/ktest/git/lustre-release
 
 # Clone OpenZFS (version from top-level META). qlkbuild builds it out-of-tree
-# (generate_zfs_patch) and bakes the result into the combined kernel, so it
+# (build_zfs_full) and bundles the modules into the UKI, so it
 # must be present next to linux/ as ~/git/zfs -- otherwise the ZFS build fails
 # hunting for its source (no META).
 ZVER=$(awk "/^ZFS-Maximum:/ {print \$2}" /home/ktest/ktest/META)

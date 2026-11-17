@@ -310,7 +310,6 @@ def run_build_lustre(
         "mainline",
         "mainline_kbuild",
         "native_2",
-        "zfs_patch",
         "native_1",
     ):
         command = build_config["build_script"] + " " + job_config.get("build", "")
@@ -331,14 +330,10 @@ def run_build_lustre(
             job_config["platform"] == "mainline"
             or job_config["platform"] == "native_1"
             or job_config["platform"] == "native_2"
-            or job_config["platform"] == "zfs_patch"
         )
 
         # Use direct mount for patch output instead of tarball
-        should_mount_output = (
-            job_config["platform"] == "native_1"
-            or job_config["platform"] == "zfs_patch"
-        )
+        should_mount_output = job_config["platform"] == "native_1"
 
         # Check if this platform needs ZFS source
         sync_zfs = build_config.get("sync_zfs", False)
@@ -390,11 +385,7 @@ def run_package(
 
     backing_storage = job_config.get("backing_storage", "wbcfs")
 
-    if job_config["platform"] == "native_2":
-        command = build_config["package_script"] + " " + job_config.get("package", "")
-    else:
-        command = build_config["package_script"]
-
+    command = build_config["package_script"]
     command = f"export BACKING_STORAGE={backing_storage} && {command}"
 
     sync_zfs = build_config.get("sync_zfs", False)

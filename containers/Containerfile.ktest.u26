@@ -43,13 +43,13 @@ RUN echo 'man-db man-db/auto-update boolean false' | debconf-set-selections && \
     echo 'INITRD=No' >> /etc/environment
 
 # Install ktest dependencies, clean up apt lists in the same layer.
-# ovmf / qemu-efi-aarch64 are required by the UKI boot path; systemd-boot-efi
-# provides the EFI stubs (linuxx64.efi.stub / linuxaa64.efi.stub) that the
-# UKI builder objcopy's the kernel and initramfs into.
+# ovmf is required by the UKI boot path; systemd-boot-efi provides the EFI
+# stub (linuxx64.efi.stub) that the UKI builder objcopy's the kernel and
+# initramfs into.
 RUN apt-get update && apt-get install -y \
     build-essential bc bison flex libelf-dev libdw-dev \
-    libssl-dev qemu-system-x86 qemu-system-arm qemu-utils \
-    ovmf qemu-efi-aarch64 systemd-boot-efi systemd-ukify \
+    libssl-dev qemu-system-x86 qemu-utils \
+    ovmf systemd-boot-efi systemd-ukify \
     minicom socat vde2 git ssh rsync brotli \
     lsb-release wget software-properties-common \
     gnupg clang bear pahole kmod swig quilt \

@@ -26,7 +26,7 @@ from .utils import (
 KTEST_IMAGE = "ktest-runner:latest"
 
 # Debian architecture suffix used by root_image (see lib/common.sh parse_arch)
-DEBIAN_ARCH = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine())
+DEBIAN_ARCH = {"x86_64": "amd64"}.get(platform.machine())
 
 
 def _run_validation_container(client, command, devices=None, mounts=None):
@@ -89,7 +89,7 @@ def _validate_root_image(client) -> Optional[ValidationError]:
         return ValidationError(
             check_name="root_image",
             message=f"unsupported architecture: {platform.machine()}",
-            remediation="Only x86_64 and aarch64 are supported.",
+            remediation="Only x86_64 is supported.",
         )
 
     root_image = f"/var/lib/ktest/root.{DEBIAN_ARCH}"

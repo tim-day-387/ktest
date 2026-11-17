@@ -13,8 +13,8 @@
 # into it.  The host-side additions are kernel build artifacts (modules,
 # optionally firmware, the NVIDIA userland payload).
 
-INITRAMFS_IMAGE_TAG=${INITRAMFS_IMAGE_TAG:-localhost/ktest-initramfs:latest}
-INITRAMFS_IMAGE_BASE=${INITRAMFS_IMAGE_BASE:-docker.io/library/ubuntu:26.04}
+INITRAMFS_IMAGE_TAG=localhost/ktest-initramfs:latest
+INITRAMFS_IMAGE_BASE=docker.io/library/ubuntu:26.04
 
 # mk_initramfs
 #
@@ -37,11 +37,13 @@ function mk_initramfs() (
 
     command -v podman &>/dev/null || { echo "podman not found - install podman"; exit 1; }
 
+    # The upstream linux-firmware checkout alongside ktest (cloned into the
+    # ktest-runner container, see containers/Containerfile.ktest.u26).
     local FIRMWARE_DIR="$ktest_dir/../linux-firmware"
-    # Fall back to the distro firmware tree (e.g. the linux-firmware apt package
-    # inside the ktest container) if no upstream linux-firmware git checkout is
-    # present alongside ktest.
-    [[ -d $FIRMWARE_DIR ]] || FIRMWARE_DIR=/lib/firmware
+    if $FIRMWARE && [[ ! -d $FIRMWARE_DIR ]]; then
+	echo "linux-firmware checkout not found at $FIRMWARE_DIR"
+	exit 1
+    fi
 
     local TMPDIR
     TMPDIR="$(mktemp -d)"
@@ -107,8 +109,7 @@ function mk_initramfs() (
     # chips it does have.
     if $FIRMWARE; then
 	mkdir -p "$INITRAMFS/lib/firmware"
-	local fw_srcs=(/lib/firmware)
-	[[ "$FIRMWARE_DIR" != /lib/firmware ]] && fw_srcs+=("$FIRMWARE_DIR")
+	local fw_srcs=(/lib/firmware "$FIRMWARE_DIR")
 	local src
 	for src in "${fw_srcs[@]}"; do
 	    [[ -d "$src" ]] || continue

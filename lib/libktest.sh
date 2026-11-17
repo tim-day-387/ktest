@@ -266,26 +266,12 @@ start_vm()
     $ktest_verbose	|| kernelargs+=(quiet systemd.show_status=0 systemd.log-target=null)
     $ktest_crashdump	&& kernelargs+=(crashkernel=128M)
 
-    case $ktest_arch in
-	x86_64)
-	    kernelargs+=(earlycon=uart8250,io,0x3f8,115200n8)
-	    ;;
-	aarch64)
-	    kernelargs+=(earlycon=pl011,0x09000000)
-	    ;;
-    esac
+    kernelargs+=(earlycon=uart8250,io,0x3f8,115200n8)
 
     kernelargs+=("${ktest_kernel_append[@]}")
 
     local qemu_cmd=("$QEMU_BIN" -nodefaults -nographic)
-    case $ktest_arch in
-	x86_64)
-	    qemu_cmd+=(-cpu host -machine type=q35,accel=kvm,nvdimm=on,mem-merge=on)
-	    ;;
-	aarch64)
-	    qemu_cmd+=(-cpu host -machine type=virt,gic-version=max,accel=kvm,mem-merge=on)
-	    ;;
-    esac
+    qemu_cmd+=(-cpu host -machine type=q35,accel=kvm,nvdimm=on,mem-merge=on)
 
     local maxmem=$(awk '/MemTotal/ {printf "%dG\n", $2/1024/1024}' /proc/meminfo 2>/dev/null) || maxmem="1T"
 
@@ -309,31 +295,15 @@ start_vm()
     fi
 
     local ovmf_code ovmf_vars
-    case $ktest_arch in
-	x86_64)
-	    for c in /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd /usr/share/edk2-ovmf/OVMF_CODE.fd; do
-		[[ -f $c ]] && ovmf_code=$c && break
-	    done
-	    for v in /usr/share/OVMF/OVMF_VARS_4M.fd /usr/share/OVMF/OVMF_VARS.fd /usr/share/edk2-ovmf/OVMF_VARS.fd; do
-		[[ -f $v ]] && ovmf_vars=$v && break
-	    done
-	    ;;
-	aarch64)
-	    for c in /usr/share/AAVMF/AAVMF_CODE.fd /usr/share/qemu-efi-aarch64/QEMU_EFI.fd; do
-		[[ -f $c ]] && ovmf_code=$c && break
-	    done
-	    for v in /usr/share/AAVMF/AAVMF_VARS.fd; do
-		[[ -f $v ]] && ovmf_vars=$v && break
-	    done
-	    ;;
-	*)
-	    echo "Unsupported arch $ktest_arch (UKI boot requires x86_64 or aarch64)"
-	    exit 1
-	    ;;
-    esac
+    for c in /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd /usr/share/edk2-ovmf/OVMF_CODE.fd; do
+	[[ -f $c ]] && ovmf_code=$c && break
+    done
+    for v in /usr/share/OVMF/OVMF_VARS_4M.fd /usr/share/OVMF/OVMF_VARS.fd /usr/share/edk2-ovmf/OVMF_VARS.fd; do
+	[[ -f $v ]] && ovmf_vars=$v && break
+    done
 
     if [[ -z ${ovmf_code:-} || -z ${ovmf_vars:-} ]]; then
-	echo "OVMF firmware not found for $ktest_arch (install ovmf / qemu-efi-aarch64)"
+	echo "OVMF firmware not found (install ovmf)"
 	exit 1
     fi
 
@@ -673,14 +643,7 @@ build_kernel()
 
     local BOOT=$ktest_kernel_build/arch/$KERNEL_ARCH/boot
 
-    case $ktest_arch in
-	x86_64)
-	    install -m0644 "$BOOT/bzImage"	"$ktest_kernel_binary/vmlinuz"
-	    ;;
-	aarch64)
-	    install -m0644 "$BOOT/Image"	"$ktest_kernel_binary/vmlinuz"
-	    ;;
-    esac
+    install -m0644 "$BOOT/bzImage"	"$ktest_kernel_binary/vmlinuz"
 
     install -m0644 "$ktest_kernel_build/vmlinux" "$ktest_kernel_binary/vmlinux"
     install -m0644 "$ktest_kernel_build/.config" "$ktest_kernel_binary/config"
@@ -704,15 +667,7 @@ build_kernel()
 
 build_uki()
 {
-    local uki_arch
-    case $ktest_arch in
-	x86_64)  uki_arch=x64   ;;
-	aarch64) uki_arch=aa64  ;;
-	*)
-	    echo "Unsupported arch $ktest_arch (UKI requires x86_64 or aarch64)"
-	    exit 1
-	    ;;
-    esac
+    local uki_arch=x64
 
     if ! find_command ukify; then
 	echo "ukify not found (install systemd-ukify)"

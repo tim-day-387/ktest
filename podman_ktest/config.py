@@ -67,12 +67,6 @@ CONFIGS = {
         "build_script": "./qlkbuild generate_lustre_patch",
         "working_dir": "/home/ktest/ktest/",
     },
-    "zfs_patch": {
-        "image": "ktest-runner:latest",
-        "build_script": "./qlkbuild generate_zfs_patch",
-        "working_dir": "/home/ktest/ktest/",
-        "sync_zfs": True,
-    },
     "native_2": {
         "image": "ktest-runner:latest",
         "build_script": "./qlkbuild build_native",

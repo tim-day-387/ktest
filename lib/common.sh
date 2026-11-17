@@ -139,15 +139,6 @@ parse_arch()
 	    QEMU_PACKAGE=qemu-system-x86
 	    QEMU_BIN=qemu-system-x86_64
 	    ;;
-	aarch64|arm64)
-	    ktest_arch=aarch64
-	    DEBIAN_ARCH=arm64
-
-	    KERNEL_ARCH=arm64
-
-	    QEMU_PACKAGE=qemu-system-arm
-	    QEMU_BIN=qemu-system-aarch64
-	    ;;
 	*)
 	    echo "Unsupported architecture $1"
 	    exit 1
