@@ -5,8 +5,6 @@ set -o pipefail
 
 [[ -v ktest_dir ]] || ktest_dir=$(dirname ${BASH_SOURCE})/..
 
-. "$ktest_dir/cross.conf"
-
 trap 'echo "Error $? at $BASH_SOURCE $LINENO from: $BASH_COMMAND, exiting"' ERR
 
 ktest_tmp=${ktest_tmp:-""}
@@ -129,15 +127,12 @@ if [[ ! -v ktest_arch ]]; then
     ktest_arch=$(uname -m)
 fi
 
-CROSS_COMPILE=""
-
 parse_arch()
 {
     case $1 in
 	x86_64|amd64)
 	    ktest_arch=x86_64
 	    DEBIAN_ARCH=amd64
-	    ARCH_TRIPLE=${ARCH_TRIPLE_X86_64}
 
 	    KERNEL_ARCH=x86
 
@@ -147,7 +142,6 @@ parse_arch()
 	aarch64|arm64)
 	    ktest_arch=aarch64
 	    DEBIAN_ARCH=arm64
-	    ARCH_TRIPLE=${ARCH_TRIPLE_ARM64}
 
 	    KERNEL_ARCH=arm64
 
@@ -158,10 +152,6 @@ parse_arch()
 	    echo "Unsupported architecture $1"
 	    exit 1
     esac
-
-    if [[ $ktest_arch != $(uname -m) ]]; then
-	CROSS_COMPILE=1
-    fi
 }
 
 find_command() {

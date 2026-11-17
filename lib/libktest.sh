@@ -48,18 +48,12 @@ checkdep brotli
 
 # args:
 
-ktest_args="a:o:p:IFLvxn:N:"
+ktest_args="p:IFLvxn:N:"
 parse_ktest_arg()
 {
     local arg=$1
 
     case $arg in
-	a)
-	    ktest_arch=$OPTARG
-	    ;;
-	o)
-	    ktest_out=$OPTARG
-	    ;;
 	p)
 	    ktest_priority=$OPTARG
 	    ;;
@@ -551,11 +545,6 @@ map_clang_version() {
 
 do_make()
 {
-    if [[ -n $CROSS_COMPILE ]]; then
-	export ARCH="$KERNEL_ARCH"
-	export CROSS_COMPILE="$ARCH_TRIPLE-"
-    fi
-
     make --jobs="$ktest_njobs"			\
 	--directory="$ktest_kernel_source"    	\
 	CC="ccache $ktest_compiler"		\

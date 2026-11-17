@@ -37,14 +37,6 @@ ktest_llvm_source="$ktest_kernel_source/../llvm-project/"
 ktest_boot_test="$ktest_dir/tests/fs/lustre/boot.ktest"
 ktest_ccplugin="$ktest_dir/cplugin/build/xunused"
 ktest_compiler="${CC:-clang-23}"
-ktest_lustre_allow_warnings=0
-# Set to 1 by a test's config-nvidia-modules (emitted from its deps phase and
-# eval'd via parse_test_deps); gates build_nvidia/install of the NVIDIA modules.
-ktest_nvidia=0
-# Set to 1 by a test's config-lustre-userland: build the Lustre utilities
-# shared (with their dlopen'ed plugins) and ship them, the test programs and
-# the ZFS libraries they were linked against to the VM.
-ktest_lustre_userland=0
 ktest_out="/tmp/ktest-out/"
 ktest_njobs=$(nproc)
 DEPMOD=depmod
@@ -142,10 +134,6 @@ if [[ -d "$ktest_zfs_source" ]]; then
 fi
 if [[ -d "$ktest_nvidia_source" ]]; then
     mkdir -p "$ktest_nvidia_build"
-fi
-
-if [[ -n $CROSS_COMPILE ]]; then
-    checkdep "$ARCH_TRIPLE-gcc" "gcc-$ARCH_TRIPLE"
 fi
 
 function check_file() {
@@ -788,7 +776,6 @@ function maybe_build_nvidia()
 function build_llvm()
 {
     local cmake_args=()
-    local extra_args=()
     local lld
 
     # Bootstrap with the packaged clang when available.  Name it by full path:
@@ -807,23 +794,16 @@ function build_llvm()
 	fi
     done
 
-    # Extra CMake options forwarded from the environment, e.g.
-    # KTEST_LLVM_CMAKE_ARGS="-DLLVM_ENABLE_ASSERTIONS=OFF"
-    if [[ -n "${KTEST_LLVM_CMAKE_ARGS:-}" ]]; then
-	read -ra extra_args <<< "$KTEST_LLVM_CMAKE_ARGS"
-    fi
-
     cmake -G Ninja					\
 	-S "$ktest_llvm_source/llvm"			\
 	-B "$ktest_llvm_build"				\
 	-DCMAKE_BUILD_TYPE=Release			\
 	-DLLVM_ENABLE_PROJECTS="clang;lld;clang-tools-extra" \
-	-DLLVM_TARGETS_TO_BUILD="X86;AArch64"		\
+	-DLLVM_TARGETS_TO_BUILD="X86"			\
 	-DLLVM_ENABLE_ASSERTIONS=ON			\
 	-DLLVM_CCACHE_BUILD=ON				\
 	-DLLVM_ENABLE_BINDINGS=OFF			\
-	"${cmake_args[@]}"				\
-	"${extra_args[@]}"
+	"${cmake_args[@]}"
 
     # Everything kbuild's LLVM=<bin>/ prefix mode invokes: CC/LD plus the
     # llvm binutils substituted for AR/NM/OBJCOPY/OBJDUMP/READELF/STRIP.
@@ -996,7 +976,7 @@ function cmd_ccplugin()
 # via -warnings-as-errors.
 function cmd_analyzer()
 {
-    local checks="${KTEST_ANALYZER_CHECKS:--*,clang-analyzer-osx.cocoa.RetainCount}"
+    local checks="-*,clang-analyzer-osx.cocoa.RetainCount"
     local tidy=run-clang-tidy
 
     if [[ $# = 0 ]]; then

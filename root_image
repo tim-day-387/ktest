@@ -55,8 +55,7 @@ usage()
     echo
     echo "options:"
     echo "  -h			Display this help and exit"
-    echo "  -a <arch>		Architecture for vm image"
-    echo '  -i <image>		Image to create, defaults to /var/lib/ktest/root.$arch'
+    echo '  -i <image>		Image to create, defaults to /var/lib/ktest/root.$arch (host architecture)'
     echo "  -u <user>		Seed an interactive login user (for create_lustre)"
 }
 
@@ -70,10 +69,9 @@ ktest_usb_username=""
 CMD="cmd_$1"
 shift
 
-while getopts "ha:i:u:" arg; do
+while getopts "hi:u:" arg; do
     case $arg in
 	h) usage; exit 0 ;;
-	a) ktest_arch=$OPTARG ;;
 	i) ktest_image=$OPTARG ;;
 	u) ktest_usb_username=$OPTARG ;;
     esac

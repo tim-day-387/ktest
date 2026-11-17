@@ -5,7 +5,6 @@ tags
 ktest-out
 local-site
 *.tags
-cross.conf
 
 lib/lwip-connect
 lib/supervisor
