@@ -41,6 +41,10 @@ ktest_lustre_allow_warnings=0
 # Set to 1 by a test's config-nvidia-modules (emitted from its deps phase and
 # eval'd via parse_test_deps); gates build_nvidia/install of the NVIDIA modules.
 ktest_nvidia=0
+# Set to 1 by a test's config-lustre-userland: build the Lustre utilities
+# shared (with their dlopen'ed plugins) and ship them, the test programs and
+# the ZFS libraries they were linked against to the VM.
+ktest_lustre_userland=0
 ktest_out="/tmp/ktest-out/"
 ktest_njobs=$(nproc)
 DEPMOD=depmod
@@ -284,8 +288,13 @@ function configure_lustre()
     # Always build the server
     export enable_server="yes"
 
-    # ktest uses statically linked tools
-    export enable_shared="no"
+    # ktest uses statically linked tools, unless the test asked for the
+    # userland to be shipped to the VM: the plugins need a shared build.
+    if [[ "$ktest_lustre_userland" == "1" ]]; then
+	export enable_shared="yes"
+    else
+	export enable_shared="no"
+    fi
 
     # Assume that Linux is in the same directory as Lustre
     export with_linux="$ktest_kernel_source"
@@ -345,7 +354,45 @@ function build_lustre()
 
     validate_lustre_build
 
+    if [[ "$ktest_lustre_userland" == "1" ]]; then
+	stage_lustre_userland
+    fi
+
     cd "$old"
+}
+
+# Install the Lustre userland (utilities, plugins, libraries, test suite)
+# under lib/modules/lustre-userland in the kernel binary dir.  mk_initramfs
+# bundles all of lib/modules and /init binds it into the booted root, so the
+# VM finds the tree at /lib/modules/lustre-userland and copies it over its
+# (snapshot) root; see install_lustre_userland in tests/fs/lustre/lustre-libs.sh.
+# The ZFS libraries the utilities were linked against go to zfs-lib/ beside it,
+# and zpool, zfs and zdb to zfs-bin/.
+function stage_lustre_userland()
+{
+    local stage="$ktest_kernel_binary/lib/modules/lustre-userland"
+    local dir
+
+    rm -rf "$stage"
+    mkdir -p "$stage/root" "$stage/zfs-lib" "$stage/zfs-bin"
+
+    for dir in lib lnet/utils lustre/utils lustre/scripts lustre/tests; do
+	make -C "$ktest_lustre_build/$dir" install DESTDIR="$stage/root"
+    done
+
+    if [[ "$FSTYPE" == "zfs" ]]; then
+	find "$ktest_zfs_build" -path '*/.libs/lib*.so*' \
+	    -exec cp -a -t "$stage/zfs-lib" {} +
+	# and the commands built with them: the root image's zpool and zfs
+	# need not load against these libraries
+	find "$ktest_zfs_build" -path '*/.libs/*' -type f -perm -u+x \
+	    \( -name zpool -o -name zfs -o -name zdb \) \
+	    -exec cp -a -t "$stage/zfs-bin" {} +
+    fi
+
+    find "$stage" -type f \( -perm -u+x -o -name '*.so*' \) \
+	-exec strip --strip-debug {} + 2>/dev/null || true
+    find "$stage" \( -name '*.a' -o -name '*.la' \) -delete
 }
 
 function build_osd_zfs()

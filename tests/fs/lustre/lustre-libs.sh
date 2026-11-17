@@ -212,6 +212,46 @@ function __setup_lustrefs()
     mount -t lustre
 }
 
+# Put the Lustre userland this job built (config-lustre-userland) over the
+# root image's.  The root disk is a qemu snapshot, so this lasts one boot.
+# Leaves the test framework pointed at the installed suite, the way a
+# packaged install runs it, and prints where that suite is.
+function install_lustre_userland()
+{
+    local userland="/lib/modules/lustre-userland"
+    local auster
+
+    [[ -d "$userland/root" ]] || {
+	echo "no $userland: the test needs config-lustre-userland" >&2
+	return 1
+    }
+
+    # the root image has a merged /usr: keep /sbin, /lib as the symlinks
+    tar -C "$userland/root" -cf - . | tar -C / -xf - --keep-directory-symlink
+
+    # The ZFS libraries go over the root image's own rather than on
+    # LD_LIBRARY_PATH: mount(8) helpers and anything else that drops the
+    # environment must still load the plugins against them.
+    local libdir
+    libdir="$(dirname "$(ldconfig -p | awk '/libc\.so\.6 /{ print $NF; exit }')")"
+    cp -a "$userland"/zfs-lib/. "$libdir/"
+    ldconfig
+    if [[ -x "$userland/zfs-bin/zpool" ]]; then
+	export PATH="$userland/zfs-bin:$PATH"
+	export ZFS="$userland/zfs-bin/zfs"
+	export ZPOOL="$userland/zfs-bin/zpool"
+    fi
+
+    auster="$(cd "$userland/root" && find . -name auster -type f | head -n1)"
+    lustre_tests_bin="$(dirname "/${auster#./}")"
+    export LUSTRE="$(dirname "$lustre_tests_bin")"
+    export LCTL="$(command -v lctl)"
+    export LFS="$(command -v lfs)"
+    export LNETCTL="$(command -v lnetctl)"
+    export LUSTRE_RMMOD="$(command -v lustre_rmmod)"
+    export PATH="$PATH:$lustre_tests_bin"
+}
+
 function setup_lustrefs()
 {
     run_quiet_with_status "SETUP LUSTRE" "DONE" __setup_lustrefs
