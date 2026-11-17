@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
+
+#
+# llapi_scan_device() over a ZFS target that is mounted and serving, read
+# through an ephemeral snapshot (lfs find --device --live).  A stress
+# companion to conf-sanity 300e: checks that a live scan finds every FID the
+# client sees while the pool's metadata churns underneath it, that the
+# default still refuses an imported pool, and that the snapshot goes away
+# when the scanner does -- including after kill -9.
+#
+
+. "$(dirname "$(readlink -e "${BASH_SOURCE[0]}")")/lustre-libs.sh"
+
+require-lustre-kernel-config
+require-lustre-debug-kernel-config
+
+config-lustre-userland
+
+# qemu's hugepage faults stall in compaction on a fragmented host
+require-qemu-prepend "$ktest_dir/lib/no-thp"
+
+config-mem 10G
+config-timeout 1800
+
+scan_snapshots()
+{
+    zfs list -H -t snapshot -o name 2>/dev/null | grep '@lustre-scan-' || true
+}
+
+live_scan()
+{
+    "$LFS" find --device "$1" --search /tmp --live -printf '%LF\n'
+}
+
+test_scan_live()
+{
+    local mdt=lustre-mdt1/mdt1
+    local ost=lustre-ost1/ost1
+    local dir=/mnt/lustre/scan
+    local out=/tmp/scan-live
+    local churn_pid scan_pid missing i n
+
+    install_lustre_userland
+    getent hosts "$(hostname)" > /dev/null ||
+	echo "127.0.0.1 $(hostname)" >> /etc/hosts
+    modprobe zfs
+    "$LUSTRE_RMMOD" || true
+
+    FSTYPE=zfs "$lustre_tests_bin/llmount.sh"
+    mkdir -p "$out" "$dir" /mnt/lustre/churn
+
+    "$lustre_tests_bin/createmany" -o "$dir/f" 5000
+    mkdir "$dir/sub"
+    "$LFS" find "$dir" -printf '%LF\n' | sort > "$out/client"
+    echo "client sees $(wc -l < "$out/client") FIDs under $dir"
+
+    echo "=== 1: the default still refuses a pool the kernel holds"
+    if "$LFS" find --device "$mdt" --search /tmp -printf '%LF\n' \
+	> /dev/null 2> "$out/err"; then
+	echo "FAIL: a scan without the live switch read an imported pool"
+	return 1
+    fi
+    cat "$out/err"
+
+    echo "=== 2: live scans while the MDT churns"
+    (
+	i=0
+	while :; do
+	    touch /mnt/lustre/churn/c.$i
+	    (( i % 50 == 49 )) && rm -f /mnt/lustre/churn/c.*
+	    i=$((i + 1))
+	done
+    ) &
+    churn_pid=$!
+
+    for i in 1 2 3 4 5 6 7 8; do
+	live_scan "$mdt" 2> "$out/err.$i" | sort > "$out/scan.$i" || {
+	    cat "$out/err.$i"
+	    kill $churn_pid
+	    echo "FAIL: live scan $i failed"
+	    return 1
+	}
+	grep -v 'hostid not set' "$out/err.$i" || true
+	missing=$(comm -23 "$out/client" "$out/scan.$i" | wc -l)
+	n=$(wc -l < "$out/scan.$i")
+	echo "live scan $i: $n objects, $missing client FIDs missing"
+	if (( missing != 0 )); then
+	    kill $churn_pid
+	    echo "FAIL: live scan $i lost $missing FIDs"
+	    return 1
+	fi
+	if [[ -n "$(scan_snapshots)" ]]; then
+	    kill $churn_pid
+	    echo "FAIL: snapshot left after scan $i: $(scan_snapshots)"
+	    return 1
+	fi
+    done
+
+    echo "=== 3: an OST, live"
+    live_scan "$ost" 2> "$out/err.ost" | wc -l || {
+	cat "$out/err.ost"
+	kill $churn_pid
+	echo "FAIL: live OST scan failed"
+	return 1
+    }
+
+    echo "=== 4: kill -9 mid-scan"
+    n=0
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+	live_scan "$mdt" > /dev/null 2>&1 &
+	scan_pid=$!
+	# wait for its snapshot, then kill it while the snapshot is there
+	while kill -0 $scan_pid 2> /dev/null &&
+	      [[ -z "$(scan_snapshots)" ]]; do
+	    :
+	done
+	if kill -9 $scan_pid 2> /dev/null; then
+	    n=$((n + 1))
+	fi
+	wait $scan_pid 2> /dev/null || true
+	sleep 2
+	if [[ -n "$(scan_snapshots)" ]]; then
+	    kill $churn_pid
+	    echo "FAIL: snapshot survived kill -9: $(scan_snapshots)"
+	    return 1
+	fi
+    done
+    echo "killed $n of 10 scans mid-run; no snapshot left behind"
+
+    kill $churn_pid
+    wait $churn_pid 2> /dev/null || true
+
+    echo "=== 5: a snapshot left by a dead scan is swept by the next"
+    zfs snapshot "$mdt@lustre-scan-999999-0"
+    live_scan "$mdt" > /dev/null
+    if [[ -n "$(scan_snapshots)" ]]; then
+	echo "FAIL: stale snapshot not swept: $(scan_snapshots)"
+	return 1
+    fi
+
+    echo "=== 6: the filesystem still works"
+    touch "$dir/after" && rm "$dir/after"
+    zpool status -x
+
+    FSTYPE=zfs "$lustre_tests_bin/llmountcleanup.sh"
+    echo "scan_live: all checks passed"
+}
+
+main "$@"

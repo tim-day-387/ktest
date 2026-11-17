@@ -11,7 +11,18 @@
       "platform": "mainline",
       "run": "tests/fs/lustre/scan-device.ktest",
       "backing_storage": "zfs",
-      "depends_on": ["lustre_mainline"]
+      "depends_on": [
+        "lustre_mainline"
+      ]
+    },
+    {
+      "name": "scan-live",
+      "platform": "mainline",
+      "run": "tests/fs/lustre/scan-live.ktest",
+      "backing_storage": "zfs",
+      "depends_on": [
+        "lustre_mainline"
+      ]
     }
   ]
 }
