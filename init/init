@@ -224,6 +224,13 @@ function install_conf() {
 # systemd keeps an already-mounted /run, so udev rules staged here ship with
 # the UKI.  The kvm rule undoes Ubuntu's MODE=0660; static_node applies it to
 # the existing node since built-in KVM has no module-load uevent.
+#
+# The gdm rule makes Wayland the default session on the NVIDIA driver.
+# Ubuntu's 61-gdm.rules answers the nvidia_drm module's add event with
+# "gdm-runtime-config set daemon PreferredDisplayServer xorg"; RUN programs
+# of one event execute in rule order, so the same match in a later file has
+# the last word.  The stock rules that turn Wayland off outright (nomodeset,
+# nvidia-drm without modeset) still apply.
 function prepare_run() {
     mkdir -p $NEWROOT/run
     run mount -t tmpfs -o nosuid,nodev,strictatime,mode=0755 tmpfs $NEWROOT/run || return 1
@@ -231,6 +238,8 @@ function prepare_run() {
     mkdir -p $NEWROOT/run/udev/rules.d
     echo 'KERNEL=="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
 	> $NEWROOT/run/udev/rules.d/99-ktest-kvm.rules
+    echo 'SUBSYSTEM=="module", KERNEL=="nvidia_drm", ACTION=="add", RUN+="/usr/libexec/gdm-runtime-config set daemon PreferredDisplayServer wayland"' \
+	> $NEWROOT/run/udev/rules.d/62-ktest-gdm-wayland.rules
 }
 
 # switch_root(8) by hand: Ubuntu's util-linux doesn't ship it.  Returns only
