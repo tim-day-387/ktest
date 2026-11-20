@@ -74,6 +74,36 @@ function wait_for() {
     done
 }
 
+# Lustre is built into ktest kernels (CONFIG_LUSTRE_FS=y), and a built-in
+# module never sees modprobe.d, so its "options" lines in ktest.conf would
+# be silently dead.  Apply them by hand through sysfs.  Only built-in
+# modules qualify: a loaded module has /sys/module/<mod>/initstate and got
+# its options from modprobe already.  Module names match modprobe-style,
+# with '-' and '_' interchangeable.
+function apply_builtin_modparams() {
+    local key mod rest kv name value dir
+
+    while read -r key mod rest; do
+	[[ $key == options && -n $mod ]] || continue
+	mod=${mod//-/_}
+	dir=/sys/module/$mod/parameters
+	[[ -d $dir && ! -e /sys/module/$mod/initstate ]] || continue
+	for kv in $rest; do
+	    name=${kv%%=*}
+	    value=${kv#*=}
+	    if [[ ! -w $dir/$name ]]; then
+		err "builtin $mod: no writable parameter $name"
+		continue
+	    fi
+	    if echo "$value" > "$dir/$name"; then
+		info "builtin $mod.$name=$value"
+	    else
+		err "builtin $mod.$name=$value failed"
+	    fi
+	done
+    done < /etc/modprobe.d/ktest.conf
+}
+
 function standard_root() {
     local root fstype opts=()
 
@@ -227,6 +257,8 @@ function ktest_boot() {
     prepare_run || return 1
     switch_root
 }
+
+apply_builtin_modparams
 
 ################################################################################
 # Shell loop
