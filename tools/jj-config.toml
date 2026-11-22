@@ -70,9 +70,9 @@ commit_trailers = 'format_signed_off_by_trailer(self) ++ format_gerrit_change_id
 "trunk()" = "master@wc"
 
 [revset-aliases]
-"immutable_heads()" = "(remote_bookmarks() ~ remote_bookmarks(remote='personal') ~ remote_bookmarks(remote='lustre') ~ remote_bookmarks(glob:'kernel-ci*')) | tags()"
+"immutable_heads()" = "(remote_bookmarks() ~ remote_bookmarks(remote='personal') ~ remote_bookmarks(remote='lustre') ~ remote_bookmarks(remote='desktop') ~ remote_bookmarks(glob:'kernel-ci*')) | tags()"
 
 [revsets]
 log = """
-@ | (mutable() ~ ::remote_bookmarks(remote="personal") ~ ::remote_bookmarks(remote="lustre")) | trunk()..bookmarks() | 
+@ | (mutable() ~ ::remote_bookmarks(remote="personal") ~ ::remote_bookmarks(remote="lustre") ~ ::remote_bookmarks(remote="desktop")) | trunk()..bookmarks() | 
   roots(trunk()..bookmarks())- | trunk()"""
