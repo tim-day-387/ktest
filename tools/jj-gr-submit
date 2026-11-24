@@ -7,6 +7,9 @@
 #   then abandons the duplicate. The original revision and the working
 #   copy are left untouched. Extra flags (e.g. -n for dry-run, --wip,
 #   --reviewer) are passed through to "jj gerrit upload".
+#
+#   --private uploads the change as a private Gerrit change, visible
+#   only to you and its reviewers; --remove-private makes it public.
 
 set -euo pipefail
 
@@ -49,7 +52,7 @@ if [[ $(jj log --no-graph -r "$dup" -T 'if(conflict, "conflict")') == conflict ]
 fi
 
 jj log -r "$dup | $dup-"
-read -r -p "Push to refs/for/$branch on $REMOTE? [y/N] " answer || answer=n
+read -r -p "Push to refs/for/$branch on $REMOTE${*:+ ($*)}? [y/N] " answer || answer=n
 if [[ $answer != [yY] ]]; then
     echo "aborted; nothing pushed" >&2
     exit 1
