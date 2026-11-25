@@ -3,8 +3,7 @@
     {
       "name": "lustre_mainline",
       "platform": "mainline",
-      "build": "tests/fs/lustre/lockdep-llmount.ktest",
-      "depends_on": []
+      "build": "tests/fs/lustre/lockdep-llmount.ktest"
     },
     {
       "name": "boot",

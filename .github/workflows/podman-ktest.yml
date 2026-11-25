@@ -32,10 +32,6 @@ jobs:
 
     - name: Set up pk environment
       run: |
-        # pk requires a kernel source directory, but `pk run` never
-        # mounts it, so an empty one is enough
-        mkdir -p ~/git/linux
-
         # environment validation only checks that a root image file
         # exists; `pk run` doesn't boot a VM
         sudo mkdir -p /var/lib/ktest

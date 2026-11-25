@@ -176,19 +176,16 @@ make --quiet -j$(nproc) dkms-rpms
     "rocky8": {
         "image": "lustre-rocky8:latest",
         "build_script": """
-O2IB_PATH=$(ls -d /usr/src/ofa_kernel/x86_64/*)
 ./autogen.sh
 ./configure --disable-server
 make --quiet -j$(nproc)
 """,
         "package_script": """
-O2IB_PATH=$(ls -d /usr/src/ofa_kernel/x86_64/*)
 ./autogen.sh
 ./configure --disable-server
 make --quiet -j$(nproc) rpms
 """,
         "dkms_script": """
-O2IB_PATH=$(ls -d /usr/src/ofa_kernel/x86_64/*)
 ./autogen.sh
 ./configure --disable-server
 make --quiet -j$(nproc) dkms-rpms
@@ -199,19 +196,16 @@ make --quiet -j$(nproc) dkms-rpms
     "rocky9": {
         "image": "lustre-rocky9:latest",
         "build_script": """
-O2IB_PATH=$(ls -d /usr/src/ofa_kernel/x86_64/*)
 ./autogen.sh
 ./configure --enable-server
 make --quiet -j$(nproc)
 """,
         "package_script": """
-O2IB_PATH=$(ls -d /usr/src/ofa_kernel/x86_64/*)
 ./autogen.sh
 ./configure --disable-server
 make --quiet -j$(nproc) rpms
 """,
         "dkms_script": """
-O2IB_PATH=$(ls -d /usr/src/ofa_kernel/x86_64/*)
 ./autogen.sh
 ./configure --disable-server
 make --quiet -j$(nproc) dkms-rpms
@@ -229,19 +223,16 @@ make --quiet -j$(nproc) dkms-rpms
     "rocky10": {
         "image": "lustre-rocky10:latest",
         "build_script": """
-O2IB_PATH=$(ls -d /usr/src/ofa_kernel/x86_64/*)
 ./autogen.sh
 ./configure --enable-server
 make --quiet -j$(nproc)
 """,
         "package_script": """
-O2IB_PATH=$(ls -d /usr/src/ofa_kernel/x86_64/*)
 ./autogen.sh
 ./configure --disable-server
 make --quiet -j$(nproc) rpms
 """,
         "dkms_script": """
-O2IB_PATH=$(ls -d /usr/src/ofa_kernel/x86_64/*)
 ./autogen.sh
 ./configure --disable-server
 make --quiet -j$(nproc) dkms-rpms

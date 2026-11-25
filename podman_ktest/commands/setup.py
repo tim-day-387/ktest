@@ -12,7 +12,7 @@
 from pathlib import Path
 
 
-def cmd_setup(args):
+def cmd_setup():
     """Interactive setup to create ~/.ktestrc configuration file."""
     ktestrc_path = Path.home() / ".ktestrc"
 

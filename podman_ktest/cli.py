@@ -342,7 +342,7 @@ def main():
 
         # Setup command doesn't need dirs
         if args.cmd == "setup":
-            result = cmd_setup(args)
+            result = cmd_setup()
             sys.exit(result)
         elif args.cmd == "patch-status":
             result = cmd_patch_status(args, str(ktest_dir))
@@ -351,7 +351,7 @@ def main():
             result = cmd_build(args, str(ktest_dir), args.podman_socket)
             sys.exit(result)
         elif args.cmd == "info":
-            result = cmd_info(args, args.podman_socket)
+            result = cmd_info(args.podman_socket)
             sys.exit(result)
         elif args.cmd == "deploy":
             result = cmd_deploy(args, args.podman_socket)
@@ -360,11 +360,7 @@ def main():
             result = cmd_stop(args, args.podman_socket)
             sys.exit(result)
 
-        # Get directory configuration (already loaded for the job command)
-        if args.cmd != "job":
-            dirs = get_ktest_dirs(ktest_dir, args.lustre_cwd)
-
-        if args.lustre_cwd:
+        if args.cmd == "job" and args.lustre_cwd:
             print(f"Using Lustre source: {dirs['ktest_lustre_source']}")
 
         # Validate environment before running jobs
@@ -381,13 +377,7 @@ def main():
                 execution_log_path,
             )
         elif args.cmd == "run":
-            result = cmd_run(
-                args,
-                dirs,
-                args.podman_socket,
-                args.shared_filesystem,
-                args.tarball_input,
-            )
+            result = cmd_run(args, args.podman_socket, args.shared_filesystem)
 
         sys.exit(result)
     finally:

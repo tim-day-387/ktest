@@ -12,7 +12,7 @@
 from ..utils import get_podman_client
 
 
-def cmd_info(args, podman_socket=None):
+def cmd_info(podman_socket=None):
     """Display podman info."""
     with get_podman_client(podman_socket) as client:
         print(client.info())

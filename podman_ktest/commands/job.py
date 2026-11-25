@@ -227,9 +227,9 @@ def cmd_job(
     results_dir.mkdir(parents=True, exist_ok=True)
 
     # Initialize metadata store - always emit metadata_store.json
-    git_hash = getattr(args, "git_hash", None)
-    change_id = getattr(args, "change_id", None)
-    subject = getattr(args, "subject", None)
+    git_hash = args.git_hash
+    change_id = args.change_id
+    subject = args.subject
 
     # Derive git hash from Lustre repo if not provided
     if not git_hash:
@@ -257,7 +257,7 @@ def cmd_job(
 
     # Forward --plugin-args to every job; only mainline_ccplugin builds
     # consume it (exported as KTEST_CCPLUGIN_ARGS in the container).
-    plugin_args = getattr(args, "plugin_args", None)
+    plugin_args = args.plugin_args
     if plugin_args:
         for job in all_jobs:
             job["plugin_args"] = plugin_args
@@ -265,7 +265,7 @@ def cmd_job(
     # Forward --custom-llvm to every job: the LLVM source overlay is
     # mounted, so qlkbuild's maybe_build_llvm builds a custom toolchain
     # instead of using the packaged clang.
-    if getattr(args, "custom_llvm", False):
+    if args.custom_llvm:
         for job in all_jobs:
             job["custom_llvm"] = True
 
@@ -403,6 +403,8 @@ def cmd_job(
             return get_task_name(job, "build")
         elif job.get("package", False):
             return get_task_name(job, "package")
+        elif job.get("dkms", False):
+            return get_task_name(job, "dkms")
         elif job.get("tool", False):
             return get_task_name(job, "tool")
         return job["name"]
@@ -439,7 +441,7 @@ def cmd_job(
             end_msg += f" (exit code: {return_code})"
         print(end_msg)
 
-    no_cleanup = getattr(args, "no_cleanup", False)
+    no_cleanup = args.no_cleanup
 
     # Multi-job execution with dynamic scheduling
     max_workers = min(len(all_jobs), 10)  # Reasonable limit on parallelism

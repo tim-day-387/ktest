@@ -12,7 +12,7 @@
 import os
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Dict, List
 
@@ -72,19 +72,16 @@ class ContainerJob:
     is_vm_run: bool = False
     no_cleanup: bool = False
 
-    # State fields (managed internally)
-    _started: bool = field(default=False, init=False)
-
     def _execute(self, client, podman_socket=None) -> int:
         """Internal execution logic - runs container and manages lifecycle."""
         ktest_out_host = self.ktest_out_dir if self.ktest_out_dir else "/tmp/ktest-out"
-        ccache_dir = self.ccache_dir if self.ccache_dir else "/tmp/ccache"
+        ccache_dir = self.ccache_dir
         # Bind-mount source for built packages, resolved on the host by podman.
         # On a plain host run, create it here (best effort). Under a shared
         # filesystem pk runs inside the ci-lustre container, where this
         # mkdir would only touch the container's private /tmp -- the real host
         # dir is created during validation -- so failures are ignored.
-        package_dir = self.package_dir if self.package_dir else "/tmp/ktest-packages"
+        package_dir = self.package_dir
         if self.mount_ktest_out:
             try:
                 pkg_path = Path(package_dir)
@@ -311,8 +308,4 @@ class ContainerJob:
 
     def run(self, client, podman_socket=None) -> int:
         """Synchronous execution - runs container and returns exit code."""
-        if self._started:
-            raise RuntimeError("Job already started")
-        self._started = True
-
         return self._execute(client, podman_socket=podman_socket)

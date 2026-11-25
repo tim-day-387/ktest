@@ -5,7 +5,6 @@
       "platform": "native_1",
       "build": "tests/fs/lustre/llmount.ktest",
       "backing_storage": "zfs",
-      "optional": false,
       "description": "Build Lustre (Native)"
     },
     {
@@ -13,7 +12,6 @@
       "platform": "native_2",
       "build": "tests/fs/lustre/llmount.ktest",
       "backing_storage": "zfs",
-      "optional": false,
       "depends_on": ["lustre_patch"]
     },
     {
@@ -21,7 +19,6 @@
       "platform": "native_2",
       "run": "tests/fs/lustre/boot.ktest",
       "backing_storage": "zfs",
-      "optional": false,
       "depends_on": ["lustre_native"]
     },
     {
@@ -29,7 +26,6 @@
       "platform": "native_2",
       "run": "tests/fs/lustre/llmount.ktest",
       "backing_storage": "zfs",
-      "optional": false,
       "depends_on": ["lustre_native"]
     },
     {
@@ -45,7 +41,6 @@
       "platform": "native_2",
       "run": "tests/fs/lustre/mgs-setup.ktest",
       "backing_storage": "zfs",
-      "optional": false,
       "depends_on": ["lustre_native"]
     },
     {
@@ -53,7 +48,6 @@
       "platform": "native_2",
       "run": "tests/fs/lustre/sanity/sanity-1.ktest",
       "backing_storage": "zfs",
-      "optional": false,
       "depends_on": ["lustre_native"]
     },
     {
@@ -61,7 +55,6 @@
       "platform": "native_2",
       "run": "tests/fs/lustre/sanity/sanity-2.ktest",
       "backing_storage": "zfs",
-      "optional": false,
       "depends_on": ["lustre_native"]
     },
     {
@@ -69,7 +62,6 @@
       "platform": "native_2",
       "run": "tests/fs/lustre/sanity/sanity-3.ktest",
       "backing_storage": "zfs",
-      "optional": false,
       "depends_on": ["lustre_native"]
     },
     {
@@ -77,7 +69,6 @@
       "platform": "native_2",
       "run": "tests/fs/lustre/sanity/sanity-4.ktest",
       "backing_storage": "zfs",
-      "optional": false,
       "depends_on": ["lustre_native"]
     }
   ]

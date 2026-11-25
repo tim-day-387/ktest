@@ -10,7 +10,6 @@
 #
 
 import json
-import os
 from pathlib import Path
 
 import podman
@@ -47,8 +46,7 @@ def cmd_deploy(args, podman_socket=None):
         with open(gerrit_auth_path, "r") as f:
             auth_data = json.load(f)
 
-        # Default to review.whamcloud.com, but allow override via GERRIT_HOST env var
-        gerrit_host = os.environ.get("GERRIT_HOST", "review.whamcloud.com")
+        gerrit_host = "review.whamcloud.com"
 
         if gerrit_host not in auth_data:
             print(f"Error: Gerrit host '{gerrit_host}' not found in auth file")

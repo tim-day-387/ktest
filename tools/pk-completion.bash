@@ -26,7 +26,8 @@ _pk() {
     # Options that take a value
     case "$prev" in
 	--podman-socket|--git-hash|--change-id|--subject|--plugin-args|\
-	--github-token|--ci-container-socket)
+	--github-token|--ci-container-socket|--gerrit|--project|--branch|\
+	--author)
 	    return 0
 	    ;;
 	--shared-filesystem|--output)
@@ -64,11 +65,12 @@ _pk() {
     if [[ -z "$cmd" ]]; then
 	if [[ "$cur" == -* ]]; then
 	    COMPREPLY=($(compgen -W \
-		"--podman-socket --shared-filesystem --tarball-input" \
+		"--podman-socket --shared-filesystem --tarball-input \
+		 --lustre-cwd" \
 		-- "$cur"))
 	else
 	    COMPREPLY=($(compgen -W \
-		"info setup build stop run job deploy" -- "$cur"))
+		"info setup build stop run job patch-status deploy" -- "$cur"))
 	fi
 	return 0
     fi
@@ -88,6 +90,11 @@ _pk() {
 	    else
 		COMPREPLY=($(compgen -W "$(_pk_job_names)" -- "$cur"))
 	    fi
+	    ;;
+	patch-status)
+	    COMPREPLY=($(compgen -W \
+		"--gerrit --project --branch --author --output --json" \
+		-- "$cur"))
 	    ;;
 	deploy)
 	    COMPREPLY=($(compgen -W \
