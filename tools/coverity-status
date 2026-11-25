@@ -29,8 +29,6 @@ COVERITY_SCAN = "https://scan.coverity.com"
 # name used in coverity_status.json
 FIELDS = {
     "last_build_analyzed": "Last build analyzed",
-    "lines_of_code": "Lines of code analyzed",
-    "on_scan_since": "On Coverity Scan since",
 }
 
 

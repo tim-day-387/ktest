@@ -26,10 +26,6 @@ while getopts "o:h" arg; do
 done
 shift $(( OPTIND - 1 ))
 
-if [ "$#" -ne 0 ]; then
-    ktest_out=$1
-fi
-
 ktest_out=$(readlink -f "$ktest_out")
 
 if ! which lcov > /dev/null; then
