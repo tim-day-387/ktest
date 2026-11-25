@@ -6,10 +6,13 @@ mod zfs;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use mount::{
-    mount_client, mount_mds_combined, mount_mds_combined_zfs, mount_mds_split, mount_mds_split_zfs,
-    mount_mgs, mount_mgs_zfs, mount_oss, mount_oss_zfs,
+    mount_client, mount_mds_combined, mount_mds_combined_zfs, mount_mgs, mount_mgs_zfs, mount_oss,
+    mount_oss_zfs,
 };
 use umount::umount_all;
+
+const MDS_COUNT: u32 = 2;
+const OST_COUNT: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, ValueEnum)]
 pub enum OsdType {
@@ -29,20 +32,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Mount Lustre filesystem components
+    /// Mount Lustre filesystem components (combined MGS/MDT, two MDTs,
+    /// two OSTs and a client)
     Mount {
-        /// Number of OSTs to mount
-        #[arg(long, default_value_t = 2)]
-        ost_count: u32,
-
-        /// Number of MDSs to mount
-        #[arg(long, default_value_t = 2)]
-        mds_count: u32,
-
-        /// Use a standalone MGS instead of combined MGS/MDT
-        #[arg(long, default_value_t = false)]
-        standalone_mgs: bool,
-
         /// OSD backend to use for Lustre targets
         #[arg(long, value_enum, default_value_t = OsdType::Wbcfs)]
         osd: OsdType,
@@ -61,28 +53,15 @@ fn main() {
     let cli = Cli::parse();
 
     match cli.command {
-        Commands::Mount {
-            ost_count,
-            mds_count,
-            standalone_mgs,
-            osd,
-        } => match osd {
+        Commands::Mount { osd } => match osd {
             OsdType::Wbcfs => {
-                if standalone_mgs {
-                    mount_mds_split(mds_count);
-                } else {
-                    mount_mds_combined(mds_count);
-                }
-                mount_oss(ost_count);
+                mount_mds_combined(MDS_COUNT);
+                mount_oss(OST_COUNT);
                 mount_client();
             }
             OsdType::Zfs => {
-                let ost_ram_offset = if standalone_mgs {
-                    mount_mds_split_zfs(mds_count)
-                } else {
-                    mount_mds_combined_zfs(mds_count)
-                };
-                mount_oss_zfs(ost_count, ost_ram_offset);
+                let ost_ram_offset = mount_mds_combined_zfs(MDS_COUNT);
+                mount_oss_zfs(OST_COUNT, ost_ram_offset);
                 mount_client();
             }
         },

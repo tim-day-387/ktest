@@ -286,11 +286,6 @@ pub fn mount_mgs() {
         .ok();
 }
 
-pub fn mount_mds_split(mds_count: u32) {
-    mount_mgs();
-    mount_mds(0, mds_count);
-}
-
 pub fn mount_oss(end: u32) {
     for index in 0..end {
         let sv_name = get_service_name(FSNAME, "OST", index);
@@ -469,14 +464,6 @@ pub fn mount_mgs_zfs() {
 
     let mgs_mount = generate_random_mount_point("MGS", "0000");
     mount_lustre_mgs_zfs(&mgs_mount, "MGS0000").test_call().ok();
-}
-
-/// Mount standalone MGS + MDT targets using ZFS datasets on ramdisks.
-/// MGS uses /dev/ram0; MDT{i} uses /dev/ram{i+1}. Returns next RAM device index.
-pub fn mount_mds_split_zfs(mds_count: u32) -> u32 {
-    mount_mgs_zfs();
-    mount_mds_zfs(0, mds_count, 1);
-    mds_count + 1
 }
 
 /// Mount OST targets using ZFS datasets on ramdisks.
