@@ -23,7 +23,7 @@ RUN echo 'man-db man-db/auto-update boolean false' | debconf-set-selections && \
 RUN apt-get update && apt-get install -y \
     build-essential bc bison flex libelf-dev \
     libssl-dev qemu-system-x86 qemu-utils \
-    minicom socat vde2 git ssh rsync brotli \
+    minicom socat git ssh rsync brotli \
     lsb-release wget software-properties-common \
     gnupg clang bear pahole kmod swig quilt \
     libtool pkg-config libpython3-dev libmount-dev \

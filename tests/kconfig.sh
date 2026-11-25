@@ -80,31 +80,8 @@ if [[ $have_suspend = 1 ]]; then
     require-kernel-append no_console_suspend
 fi
 
-case $ktest_storage_bus in
-    virtio-scsi-pci)
-	require-kernel-config SCSI_VIRTIO
-	;;
-    virtio-blk)
-	require-kernel-config BLK_DEV
-	require-kernel-config VIRTIO_BLK
-	;;
-    ahci)
-	require-kernel-config ATA
-	require-kernel-config SATA_AHCI
-	;;
-    piix4-ide)
-	require-kernel-config ATA
-	require-kernel-config ATA_SFF
-	require-kernel-config ATA_PIIX
-	;;
-    lsi)
-	require-kernel-config SCSI_MPT3SAS
-	;;
-    *)
-	echo "No storage bus selected"
-	exit 1
-	;;
-esac
+require-kernel-config BLK_DEV
+require-kernel-config VIRTIO_BLK
 
 # PCI:
 require-kernel-config PCI
@@ -172,13 +149,6 @@ require-kernel-config EXT4_FS_SECURITY
 require-kernel-config NET_9P
 require-kernel-config NETWORK_FILESYSTEMS
 require-kernel-config 9P_FS
-
-# Crash dumps
-#if $ktest_crashdump; then
-#    require-kernel-config KEXEC
-#    require-kernel-config CRASH_DUMP
-#    require-kernel-config RELOCATABLE
-#fi
 
 # KGDB:
 require-kernel-config KGDB

@@ -19,10 +19,6 @@ if [[ ! -v ktest_cpus ]]; then
     ktest_kernel_append=()
     ktest_kernel_make_append=()
 
-    # virtio-scsi-pci semes to be buggy: reading the superblock on the root
-    # filesystem randomly returns zeroes
-    #ktest_storage_bus=virtio-scsi-pci
-    ktest_storage_bus=virtio-blk
     ktest_images=()
 
     ktest_scratch_dev=()
@@ -50,15 +46,6 @@ if [[ ! -v ktest_cpus ]]; then
     ktest_lustre_userland=0
     ktest_lustre=1
 fi
-
-case $ktest_storage_bus in
-    virtio-blk)
-        ktest_dev_prefix="vd"
-        ;;
-    *)
-        ktest_dev_prefix="sd"
-        ;;
-esac
 
 require-git()
 {
@@ -260,7 +247,7 @@ config-scratch-devs()
 {
     local chars=( {b..z} )
 
-    ktest_scratch_dev+=("/dev/${ktest_dev_prefix}${chars[$ktest_scratch_dev_count]}")
+    ktest_scratch_dev+=("/dev/vd${chars[$ktest_scratch_dev_count]}")
     ktest_scratch_dev_count=$((ktest_scratch_dev_count + 1))
 
     ktest_scratch_dev_sizes+=("$1")
@@ -289,11 +276,7 @@ config-mem-multiplier()
 
 config-timeout()
 {
-    n=$1
-    if [ "${EXTENDED_DEBUG:-0}" == 1 ]; then
-	n=$((n * 2))
-    fi
-    ktest_timeout=$n
+    ktest_timeout=$1
 }
 
 config-timeout-multiplier()
@@ -545,7 +528,6 @@ main()
 	    echo "ktest_timeout=$((ktest_timeout * ktest_timeout_multiplier))"
 	    echo "ktest_kernel_append=(${ktest_kernel_append[@]})"
 	    echo "ktest_kernel_make_append=(${ktest_kernel_make_append[@]})"
-	    echo "ktest_storage_bus=$ktest_storage_bus"
 	    echo "ktest_images=(${ktest_images[@]})"
 	    echo "ktest_scratch_dev_sizes=(${ktest_scratch_dev_sizes[@]})"
 	    echo "ktest_make_install=(${ktest_make_install[@]})"

@@ -6,7 +6,6 @@ ktest-out
 local-site
 *.tags
 
-lib/lwip-connect
 lib/supervisor
 
 tests/fs/bcachefs/linuxquota

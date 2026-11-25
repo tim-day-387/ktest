@@ -14,7 +14,6 @@ ktest_root_image=""	# virtual machine root filesystem
                         #       auto-override: $HOME/.ktest/root
 ktest_kernel_source="."	# dir of kernel source
 			#       defaults: current directory
-ktest_kernel_build=
 ktest_out="./ktest-out"	# dir for test output (logs, code coverage, etc.)
 
 ktest_priority=0	# hint for how long test should run
@@ -23,27 +22,21 @@ ktest_interactive=false	# if set to true, timeout is ignored completely
 ktest_failfast=false
 ktest_loop=false
 ktest_verbose=false	# if false, append quiet to kernel commad line
-ktest_crashdump=false
 ktest_kgdb=false
 ktest_ssh_port=0
 ktest_networking=user
 ktest_host_helper=""	# program to run on the host while the VM is up
-ktest_dio=off
 ktest_nice=0
 ktest_no_kbuild=false
 ktest_no_vm=false
 
 # Lustre root filesystem support
 ktest_lustre_root=0		# if true, boot from Lustre root filesystem
-ktest_lustre_root_pool="lustre_pool"	# ZFS pool name for Lustre root
-ktest_lustre_root_fsname="lustre"	# Lustre filesystem name
 
 checkdep socat
 checkdep brotli
 
 # config files:
-[[ -f $ktest_dir/ktestrc ]]	&& . "$ktest_dir/ktestrc"
-[[ -f /etc/ktestrc ]]		&& . /etc/ktestrc
 [[ -f $HOME/.ktestrc ]]		&& . "$HOME/.ktestrc"
 
 # args:
@@ -90,8 +83,6 @@ parse_args_post()
 
     if $ktest_interactive; then
 	ktest_kgdb=true
-    else
-	ktest_crashdump=true
     fi
 
     if [[ $ktest_nice != 0 ]]; then
@@ -105,7 +96,6 @@ ktest_run()
 {
     if [[ $# = 0 ]]; then
 	echo "$0: missing test"
-	usage
 	exit 1
     fi
 
@@ -141,14 +131,6 @@ ktest_ssh()
     if [[ -f $ktest_out/vm/ssh_port ]]; then
 	ktest_ssh_port=$(<$ktest_out/vm/ssh_port)
 	ssh_cmd+=(-p $ktest_ssh_port)
-    elif [[ -d $ktest_out/vm/net ]]; then
-	sock=$ktest_out/vm/net
-	ip="10.0.2.2"
-
-	checkdep /usr/include/lwipv6.h liblwipv6-dev
-	make -C "$ktest_dir/lib" lwip-connect
-
-	ssh_cmd+=(-o ProxyCommand="$ktest_dir/lib/lwip-connect $sock $ip 22")
     else
 	echo "No networking found"
 	exit 1
@@ -216,13 +198,8 @@ start_vm()
     checkdep $QEMU_BIN $QEMU_PACKAGE
     check_root_image_exists
 
-    if [[ -z $ktest_kernel_binary ]]; then
-	echo "Required parameter -k missing: kernel"
-	exit 1
-    fi
-
     if [[ ! -f $ktest_root_image ]]; then
-	echo "VM root filesystem not found, use vm_create_image to create one"
+	echo "VM root filesystem $ktest_root_image not found"
 	exit 1
     fi
 
@@ -232,29 +209,19 @@ start_vm()
     get_tmpdir
 
     rm -f "$ktest_out/core.*"
-    rm -f "$ktest_out/vmcore"
     rm -f "$ktest_out/vm"
     ln -s "$ktest_tmp" "$ktest_out/vm"
 
     local kernelargs=()
 
-    case $ktest_storage_bus in
-	virtio-blk)
-	    ktest_root_dev="/dev/vda"
-	    ;;
-	*)
-	    ktest_root_dev="/dev/sda"
-	    ;;
-    esac
-
     # Set up root filesystem kernel arguments
     if [[ $ktest_lustre_root == 1 ]]; then
 	# Lustre root filesystem - boot from Lustre mounted via loopback
 	kernelargs+=(root=/dev/lustre rw log_buf_len=8M)
-	kernelargs+=("lustreroot=$ktest_lustre_root_pool,fsname=$ktest_lustre_root_fsname")
+	kernelargs+=("lustreroot=lustre_pool,fsname=lustre")
     else
 	# Standard block device root filesystem
-	kernelargs+=(root=$ktest_root_dev rw log_buf_len=8M)
+	kernelargs+=(root=/dev/vda rw log_buf_len=8M)
     fi
     kernelargs+=(mitigations=off)
     # Boot straight through the initramfs shell: /init sees ktest.bootnow and
@@ -264,7 +231,6 @@ start_vm()
     kernelargs+=(ktest.env=$(readlink -f "$ktest_out/vm/env"))
     $ktest_kgdb		&& kernelargs+=(kgdboc=ttyS1,115200 nokaslr)
     $ktest_verbose	|| kernelargs+=(quiet systemd.show_status=0 systemd.log-target=null)
-    $ktest_crashdump	&& kernelargs+=(crashkernel=128M)
 
     kernelargs+=(earlycon=uart8250,io,0x3f8,115200n8)
 
@@ -376,34 +342,9 @@ start_vm()
 		-device	virtio-net-pci,netdev=net0				\
 	    )
 	    ;;
-	vde)
-	    local net="$ktest_out/vm/net"
-
-	    checkdep vde_switch	vde2
-
-	    [[ ! -p "$ktest_out/vm/vde_input" ]] && mkfifo "$ktest_out/vm/vde_input"
-	    tail -f "$ktest_out/vm/vde_input" |vde_switch -sock "$net" >& /dev/null &
-
-	    while [[ ! -e "$net" ]]; do
-		sleep 0.1
-	    done
-	    slirpvde --sock "$net" --dhcp=10.0.2.2 --host 10.0.2.1/24 >& /dev/null &
-	    qemu_cmd+=( \
-		-net		nic,model=virtio,macaddr=de:ad:be:ef:00:00	\
-		-net		vde,sock="$ktest_out/vm/net"			\
-	    )
-	    ;;
 	*)
 	    echo "Invalid networking type $ktest_networking"
 	    exit 1
-    esac
-
-    case $ktest_storage_bus in
-	virtio-blk)
-	    ;;
-	*)
-	    qemu_cmd+=(-device $ktest_storage_bus,id=hba)
-	    ;;
     esac
 
     local disknr=0
@@ -411,24 +352,14 @@ start_vm()
     qemu_disk()
     {
 	qemu_cmd+=(-drive if=none,format=raw,id=disk$disknr,"$1")
-	case $ktest_storage_bus in
-	    ahci|piix4-ide)
-		qemu_cmd+=(-device ide-hd,bus=hba.$disknr,drive=disk$disknr)
-		;;
-	    virtio-blk)
-		qemu_cmd+=(-device virtio-blk-pci,drive=disk$disknr)
-		;;
-	    *)
-		qemu_cmd+=(-device scsi-hd,bus=hba.0,drive=disk$disknr)
-		;;
-	esac
+	qemu_cmd+=(-device virtio-blk-pci,drive=disk$disknr)
 	disknr=$((disknr + 1))
     }
 
     qemu_disk file="$ktest_root_image",snapshot=on
 
     for file in "${ktest_images[@]}"; do
-	qemu_disk file="$file",snapshot=on,cache.no-flush=on,cache.direct=$ktest_dio
+	qemu_disk file="$file",snapshot=on,cache.no-flush=on,cache.direct=off
     done
 
     for size in "${ktest_scratch_dev_sizes[@]}"; do

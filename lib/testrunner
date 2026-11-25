@@ -51,20 +51,6 @@ ulimit -c unlimited
 # Virtual block device tweaks
 echo none | tee /sys/block/[vs]d*/queue/scheduler >/dev/null 2>&1 || true
 
-# Check if we are running the crashdump kernel
-if [[ -s /proc/vmcore ]]; then
-    echo "Collecting crash dump..."
-    cp --sparse=always /proc/vmcore "$ktest_out/vmcore" || true
-    sync
-    poweroff
-fi
-
-# If debugging crash dumps, add "console=hvc0" to the append line
-# below:
-#if $ktest_crashdump; then
-#    kexec -p /host/$ktest_kernel_binary/vmlinuz --append="root=$ktest_root_dev rw maxcpus=1" || true
-#fi
-
 NR_REBOOTS=0
 EXPECTED_REBOOT=0
 [[ -e /NR_REBOOTS ]]		&& NR_REBOOTS=$(</NR_REBOOTS)
@@ -77,13 +63,6 @@ if [[ $NR_REBOOTS != $EXPECTED_REBOOT ]]; then
 fi
 
 echo $((NR_REBOOTS + 1)) | dd of=/NR_REBOOTS oflag=direct 2> /dev/null
-
-if compgen -G "$ktest_tmp/*.deb" > /dev/null; then
-    if ! output=$(dpkg -i $ktest_tmp/*.deb); then
-	echo $output
-	exit 1
-    fi
-fi
 
 for i in "${ktest_make_install[@]}"; do
     pushd "/host/$i" > /dev/null
