@@ -6,8 +6,10 @@
 
 set -e
 
-# Determine hosting mode (default: nginx)
-HOSTING_MODE="${HOSTING_MODE:-nginx}"
+# Set by `pk deploy`, along with PODMAN_SOCKET
+: "${HOSTING_MODE:?}" "${PODMAN_SOCKET:?}"
+
+OUTPUT_DIR="/var/www/ci-lustre/upstream-patch-review"
 
 echo "Starting CI container with hosting mode: $HOSTING_MODE"
 
@@ -58,7 +60,6 @@ echo "Repository fetch complete"
 
 # Host podman socket, mounted by `pk deploy` at the same path it has on the
 # host so that bind-mount sources pk passes to podman resolve on the host.
-PODMAN_SOCKET="${PODMAN_SOCKET:-/run/podman/podman.sock}"
 
 # Build a fresh VM root image (must run as root). root_image shells out to the
 # podman CLI; point it at the host daemon's socket so podman build/create/export
@@ -123,7 +124,7 @@ fi
 # Function to start the CI daemon
 start_ci_daemon() {
     echo "Starting Gerrit CI daemon..."
-    su - ktest -c "cd /home/ktest/ktest/ci-lustre/ && GERRIT_USERNAME='$GERRIT_USERNAME' GERRIT_PASSWORD='$GERRIT_PASSWORD' OUTPUT_DIR='$OUTPUT_DIR' PODMAN_SOCKET='$PODMAN_SOCKET' HOSTING_MODE='$HOSTING_MODE' python3 gerrit_build-and-test-new.py" &
+    su - ktest -c "cd /home/ktest/ktest/ci-lustre/ && GERRIT_USERNAME='$GERRIT_USERNAME' GERRIT_PASSWORD='$GERRIT_PASSWORD' PODMAN_SOCKET='$PODMAN_SOCKET' HOSTING_MODE='$HOSTING_MODE' python3 gerrit_build-and-test-new.py" &
     CI_PID=$!
     echo "CI daemon started with PID $CI_PID"
 }

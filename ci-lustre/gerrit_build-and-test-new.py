@@ -32,23 +32,21 @@ import shutil
 import subprocess
 import resource
 
-GERRIT_HOST = os.getenv("GERRIT_HOST", "review.whamcloud.com")
-GERRIT_PROJECT = os.getenv("GERRIT_PROJECT", "fs/lustre-release")
-GERRIT_BRANCH = ["master"]
+GERRIT_HOST = "review.whamcloud.com"
+GERRIT_PROJECT = "fs/lustre-release"
+GERRIT_BRANCH = "master"
 GERRIT_USERNAME = os.getenv("GERRIT_USERNAME")
 GERRIT_PASSWORD = os.getenv("GERRIT_PASSWORD")
-OUTPUT_DIR = os.getenv("OUTPUT_DIR", "/var/www/ci-lustre/upstream-patch-review")
+OUTPUT_DIR = "/var/www/ci-lustre/upstream-patch-review"
 KTEST_DIR = "/home/ktest/ktest"
 # Host path of the podman socket, mounted at the same path inside this
 # container by `pk deploy` so bind-mount sources pk hands to podman resolve
 # correctly on the host.
-PODMAN_SOCKET = os.getenv("PODMAN_SOCKET", "/run/podman/podman.sock")
+PODMAN_SOCKET = os.environ["PODMAN_SOCKET"]
 LUSTRE_SOURCE = "/home/ktest/git/lustre-release"
-HOSTING_MODE = os.getenv("HOSTING_MODE", "github-pages")
+HOSTING_MODE = os.environ["HOSTING_MODE"]
 IGNORE_OLDER_THAN_DAYS = 60
-BRANCH_CONFIG_PATH = os.getenv(
-    "BRANCH_CONFIG", os.path.join(KTEST_DIR, "ci-lustre/branch-ci.json")
-)
+BRANCH_CONFIG_PATH = os.path.join(KTEST_DIR, "ci-lustre/branch-ci.json")
 CHANGES_REFRESH_INTERVAL = 60 * 30
 COVERITY_REFRESH_INTERVAL = 60 * 60
 
@@ -58,7 +56,7 @@ def _now():
     return int(time.time())
 
 
-def load_branch_config(config_path=BRANCH_CONFIG_PATH):
+def load_branch_config():
     """
     Load the list of branches and their test groups from the config file.
 
@@ -82,10 +80,10 @@ def load_branch_config(config_path=BRANCH_CONFIG_PATH):
     missing or malformed.
     """
     try:
-        with open(config_path, "r") as f:
+        with open(BRANCH_CONFIG_PATH, "r") as f:
             branches = json.load(f)
     except (IOError, json.JSONDecodeError) as e:
-        logging.error(f"Failed to load branch config {config_path}: {e}")
+        logging.error(f"Failed to load branch config {BRANCH_CONFIG_PATH}: {e}")
         return []
 
     for branch in branches:
@@ -107,7 +105,7 @@ def normalize_group(group):
     return {"group": group["group"], "requires": group.get("requires")}
 
 
-def group_requirement_met(group, repo_path=LUSTRE_SOURCE):
+def group_requirement_met(group):
     """
     True if the group's "requires" path exists in the checked-out Lustre
     tree, or the group has no requirement.
@@ -117,7 +115,7 @@ def group_requirement_met(group, repo_path=LUSTRE_SOURCE):
     if not requires:
         return True
 
-    return os.path.exists(os.path.join(repo_path, requires))
+    return os.path.exists(os.path.join(LUSTRE_SOURCE, requires))
 
 
 def write_skipped_run(storage_key, change_id, subject, reason):
@@ -155,14 +153,13 @@ def write_skipped_run(storage_key, change_id, subject, reason):
     os.replace(temp_path, store_path)
 
 
-def get_branch_head(repo_url, branch_name, repo_path=LUSTRE_SOURCE):
+def get_branch_head(repo_url, branch_name):
     """
     Fetch a branch and describe its head commit.
 
     Args:
         repo_url: Git repository URL to fetch the branch from
         branch_name: Name of the branch (e.g., 'master', 'master-next')
-        repo_path: Path to the local working clone used to run git
 
     Returns:
         A dict with the head's "hash", "commit_time" (committer date as
@@ -171,11 +168,11 @@ def get_branch_head(repo_url, branch_name, repo_path=LUSTRE_SOURCE):
     """
     try:
         # Fetch the branch from the configured repository
-        fetch_cmd = f"cd {repo_path} && git fetch {repo_url} {branch_name}"
+        fetch_cmd = f"cd {LUSTRE_SOURCE} && git fetch {repo_url} {branch_name}"
         subprocess.run(fetch_cmd, shell=True, check=True, capture_output=True)
 
         # Describe the just-fetched branch head, one field per line
-        log_cmd = f"cd {repo_path} && git log -1 --format=%H%n%ct%n%s FETCH_HEAD"
+        log_cmd = f"cd {LUSTRE_SOURCE} && git log -1 --format=%H%n%ct%n%s FETCH_HEAD"
         result = subprocess.run(
             log_cmd, shell=True, check=True, capture_output=True, text=True
         )
@@ -216,17 +213,7 @@ def write_branch_status(heads):
     moved versus when ktest last tested it.
     """
     status = {
-        "generated": _now(),
-        "branches": [
-            {
-                "branch": b["branch"],
-                "repo": b["repo"],
-                "subject": b.get("subject", ""),
-                "groups": [g["group"] for g in b.get("groups", [])],
-                **b["head"],
-            }
-            for b in heads
-        ],
+        "branches": [{"branch": b["branch"], **b["head"]} for b in heads],
     }
 
     status_path = os.path.join(OUTPUT_DIR, "branch_status.json")
@@ -241,9 +228,7 @@ def write_branch_status(heads):
 class Reviewer(object):
     """
     * Poll gerrit instance for updates to changes matching project and branch.
-    * Pipe new patches through checkpatch.
-    * Convert checkpatch output to gerrit ReviewInput().
-    * Post ReviewInput() to gerrit instance.
+    * Run the lustre-ci jobs on each new patch.
     * Track reviewed revisions in metadata_store.json.
     """
 
@@ -351,12 +336,8 @@ class Reviewer(object):
             [ChangeInfo()...]
         """
         query = dict(query)
-        project = query.get("project", self.project)
-        query["project"] = urllib.parse.quote(project, safe="")
-        b2 = []
-        for tmp in self.branch:
-            b2.append("branch:" + urllib.parse.quote(tmp, safe=""))
-        branches = "(" + "+OR+".join(b2) + ")+"
+        query["project"] = urllib.parse.quote(self.project, safe="")
+        branches = "branch:" + urllib.parse.quote(self.branch, safe="") + "+"
 
         path = (
             "/changes/?q="
@@ -506,9 +487,8 @@ class Reviewer(object):
         self.check_for_branches()
         self.poll_branch_heads()
 
-        age = 48
         open_changes = self.get_changes(
-            {"status": "open", "-age": str(age) + "h", "-label": "Code-Review=-2"}
+            {"status": "open", "-age": "48h", "-label": "Code-Review=-2"}
         )
 
         # Sort the list backwards so we get newer changes first.
@@ -519,7 +499,7 @@ class Reviewer(object):
                 self.review_change(change)
                 self.git_commit_and_push()
 
-                # Don't POST more than every post_interval seconds.
+                # Pause between patches.
                 time.sleep(self.post_interval)
 
         self.git_commit_and_push()
@@ -796,7 +776,7 @@ def refresh_gerrit_changes():
         f"cd {KTEST_DIR} && ./pk patch-status"
         f" --gerrit 'https://{GERRIT_HOST}'"
         f" --project '{GERRIT_PROJECT}'"
-        f" --branch '{GERRIT_BRANCH[0]}'"
+        f" --branch '{GERRIT_BRANCH}'"
         f" --output '{OUTPUT_DIR}'"
     )
 

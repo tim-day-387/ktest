@@ -128,7 +128,6 @@ def cmd_deploy(args, podman_socket=None):
             "HOSTING_MODE": args.hosting,
             "GERRIT_USERNAME": gerrit_username,
             "GERRIT_PASSWORD": gerrit_password,
-            "OUTPUT_DIR": "/var/www/ci-lustre/upstream-patch-review",
             "PODMAN_SOCKET": host_socket,
         }
 
@@ -165,7 +164,6 @@ def cmd_deploy(args, podman_socket=None):
         print(f"  Podman socket: {host_socket}")
         if args.hosting == "nginx":
             print(f"  Nginx port: {DEPLOY_NGINX_PORT}")
-            print(f"  Output dir: {env['OUTPUT_DIR']}")
 
         container = client.containers.create(
             image="ci-lustre:latest",

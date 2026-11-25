@@ -15,7 +15,6 @@ const app = {
   coverityStatus: null,
   homeRows: [],
   homeAuthors: [],
-  currentView: "home",
 
   // Initialize the application
   async init() {
@@ -462,7 +461,6 @@ const app = {
   // yet follow as Untested rows, smallest-first (the change list
   // is already sorted by patch size).
   showHome() {
-    this.currentView = "home";
     window.location.hash = "";
     const content = document.getElementById("content");
 
@@ -741,7 +739,6 @@ const app = {
 
   // Show detailed test results for a specific test
   showTestDetail(gitHash) {
-    this.currentView = "detail";
     const content = document.getElementById("content");
 
     const data = this.metadata[gitHash];
@@ -751,7 +748,6 @@ const app = {
     }
 
     const subject = data.subject || "Unknown";
-    const changeId = data.change_id || "";
 
     // Collect all result/enforced metadata
     const results = [];
@@ -800,7 +796,7 @@ const app = {
       leftHtml += `<p style="color:gray;">SKIP: ${this.escapeHtml(reason)}</p>`;
     } else {
       // Combine all results into one table (no separate sections)
-      leftHtml += this.renderResultsTable("", results);
+      leftHtml += this.renderResultsTable(results);
     }
 
     const rightHtml = `<div class="right-panel empty" id="logPanel">Select a test to view logs</div>`;
@@ -814,14 +810,9 @@ const app = {
   },
 
   // Render a table of test results
-  renderResultsTable(title, results) {
-    const captionHtml = title
-      ? `<caption>${this.escapeHtml(title)}</caption>`
-      : "";
-
+  renderResultsTable(results) {
     let html = `
             <table class="test-results-table" style="margin-bottom: 2em;">
-                ${captionHtml}
                 <colgroup>
                     <col style="width: 30%;">
                     <col style="width: 30%;">
@@ -850,7 +841,7 @@ const app = {
 
       html += `
                 <tr>
-                    <td><a href="#" onclick="app.showLog('${this.escapeHtml(result.logPath)}', '${this.escapeHtml(result.name)}'); return false;">${this.escapeHtml(result.name)}</a></td>
+                    <td><a href="#" onclick="app.showLog('${this.escapeHtml(result.logPath)}'); return false;">${this.escapeHtml(result.name)}</a></td>
                     <td>${this.escapeHtml(description)}</td>
                     <td>${testType}</td>
                     <td>${this.escapeHtml(runtime)}</td>
@@ -869,7 +860,6 @@ const app = {
 
   // Show status page
   async showStatus() {
-    this.currentView = "status";
     window.location.hash = "status";
     const content = document.getElementById("content");
 
@@ -884,7 +874,7 @@ const app = {
   },
 
   // Show log in right panel
-  async showLog(logPath, testName) {
+  async showLog(logPath) {
     const logPanel = document.getElementById("logPanel");
     if (!logPanel) return;
 
