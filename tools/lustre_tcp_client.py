@@ -31,6 +31,7 @@ import logging
 import os
 import re
 import socket
+import ssl
 import stat
 import struct
 import sys
@@ -857,7 +858,10 @@ class LNetMsg:
 class SockLND:
     """One socklnd connection to a server: all the LNet this client has."""
 
-    def __init__(self, server_ip, port=LNET_ACCEPTOR_PORT, timeout=DEFAULT_TIMEOUT):
+    def __init__(
+        self, server_ip, port=LNET_ACCEPTOR_PORT, timeout=DEFAULT_TIMEOUT, tls_ca=None
+    ):
+        self.tls_ca = tls_ca
         self.server_ip = server_ip
         self.port = port
         self.timeout = timeout
@@ -941,6 +945,13 @@ class SockLND:
                 LNET_PROTO_ACCEPTOR_MAGIC, LNET_PROTO_ACCEPTOR_VERSION, self.peer_nid
             )
         )
+
+        # A ksocklnd loaded with tls=1 wants a TLS session from here on:
+        # the connreq is the only thing sent in the clear.
+        if self.tls_ca:
+            ctx = ssl.create_default_context(cafile=self.tls_ca)
+            self.sock = ctx.wrap_socket(self.sock, server_hostname=self.server_ip)
+            log.info("TLS: %s, %s", self.sock.version(), self.sock.cipher()[0])
 
         # ksocknal_send_hello_v2() format, used by protocol V2 and V3.
         # The passive side types its connection as the inverse of what we
@@ -3414,6 +3425,13 @@ def build_parser():
         "IP@tcp); MDTs and OSTs are expected on the same node",
     )
     ap.add_argument(
+        "--tls-ca",
+        metavar="FILE",
+        help="use TLS, as a server whose ksocklnd has tls=1 demands, and "
+        "check the server's certificate (for its IP address) against "
+        "this CA",
+    )
+    ap.add_argument(
         "--fsname",
         help="filesystem name (default: found in the config logs of "
         "the MGS, when it serves a single filesystem)",
@@ -3533,7 +3551,7 @@ def main():
         if not os.path.isdir(args.fuse):
             ap.error(f"{args.fuse}: not a directory")
 
-    lnd = SockLND(args.server, args.port, args.timeout)
+    lnd = SockLND(args.server, args.port, args.timeout, args.tls_ca)
     try:
         lnd.connect()
     except OSError as e:

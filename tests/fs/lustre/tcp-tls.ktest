@@ -1,0 +1,228 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
+
+#
+# ksocklnd with tls=1: every connection starts a TLS session, with the
+# handshake done by tlshd through the kernel's handshake upcall, before
+# the ksocklnd HELLO.
+#
+# The peer is the userspace client (tools/lustre_tcp_client.py) on the
+# host, across the TAP bridge, which goes through the mount flow and
+# copies files back over TLS. The host side is tcp-tls-host.sh; it also
+# fetches tlshd, which the root image does not have.
+#
+
+. "$(dirname "$(readlink -e "${BASH_SOURCE[0]}")")/lustre-libs.sh"
+
+require-lustre-kernel-config
+require-lustre-debug-kernel-config
+# NET_HANDSHAKE has no prompt: it comes with SUNRPC, which NFS selects
+require-kernel-config TLS=y,NFS_FS=y,KEYS=y
+
+config-networking tap
+config-host-helper tcp-tls-host.sh
+config-mem 10G
+config-timeout 600
+# qemu must not stall in THP compaction (systemd-oomd then kills the job)
+require-qemu-prepend "$ktest_dir/lib/no-thp"
+
+tls_dir=/tmp/tls
+
+function server_address()
+{
+    local interface="$(ip -4 route show default | awk '{ print $5; exit }')"
+
+    ip -4 -o addr show dev "$interface" |
+	awk '{ split($4, a, "/"); print a[1]; exit }'
+}
+
+# The host's end of the TAP bridge, where tcp-tls-host.sh runs
+function peer_address()
+{
+    ip -4 route show default | awk '{ print $3; exit }'
+}
+
+function tls_stat()
+{
+    awk -v name="$1" '$1 == name { print $2 }' /proc/net/tls_stat
+}
+
+# A certificate for an IP address, which is the name ksocklnd gives tlshd
+# for a peer. A tlshd older than 0.10 does not use that name and looks the
+# address up instead, so the certificate is good for a host name as well.
+function make_certificate()
+{
+    local name="$1"
+    local addr="$2"
+
+    echo "$addr ktest-$name" >> /etc/hosts
+
+    openssl req -newkey rsa:2048 -nodes -subj "/CN=$addr" \
+	-keyout "$name.key" -out "$name.csr" 2>/dev/null
+    openssl x509 -req -in "$name.csr" -CA ca.pem -CAkey ca.key \
+	-CAcreateserial -days 2 \
+	-extfile <(echo "subjectAltName=IP:$addr,DNS:ktest-$name") \
+	-out "$name.pem"
+}
+
+# A CA, a certificate for this node and one for the peer on the host
+function setup_certificates()
+{
+    mkdir -p "$tls_dir"
+    cd "$tls_dir"
+
+    openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=ktest CA" \
+	-addext "basicConstraints=critical,CA:TRUE" \
+	-addext "keyUsage=critical,keyCertSign,cRLSign" \
+	-keyout ca.key -out ca.pem 2>/dev/null
+    make_certificate node "$(server_address)"
+    make_certificate peer "$(peer_address)"
+
+    # a CA that signed nothing, for the client to distrust the server with
+    openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=other CA" \
+	-addext "basicConstraints=critical,CA:TRUE" \
+	-addext "keyUsage=critical,keyCertSign,cRLSign" \
+	-keyout other-ca.key -out other-ca.pem 2>/dev/null
+
+    # tlshd trusts what the system trusts
+    cp ca.pem /usr/local/share/ca-certificates/ktest-ca.crt
+    update-ca-certificates > /dev/null
+
+    cp ca.pem other-ca.pem peer.pem peer.key "$ktest_helper_dir/"
+    chmod a+r "$ktest_helper_dir/peer.key"
+    cd /
+}
+
+function start_tlshd()
+{
+    local waited=0
+
+    until [[ -f "$ktest_helper_dir/tlshd" ]]; do
+	if [[ -f "$ktest_helper_dir/tlshd-failed" ]]; then
+	    cat "$ktest_helper_dir/fetch.log"
+	    echo "the host could not fetch tlshd"
+	    return 1
+	fi
+	sleep 1
+	waited=$((waited + 1))
+	((waited < 90)) || { echo "no tlshd from the host"; return 1; }
+    done
+    cp "$ktest_helper_dir/tlshd" "$tls_dir/tlshd"
+    chmod +x "$tls_dir/tlshd"
+
+    cat > "$tls_dir/tlshd.conf" <<-EOF2
+	[main]
+	debug=1
+	tlsdebug=0
+	nl_debug=0
+
+	[authenticate.client]
+	x509.certificate=$tls_dir/node.pem
+	x509.private_key=$tls_dir/node.key
+
+	[authenticate.server]
+	x509.certificate=$tls_dir/node.pem
+	x509.private_key=$tls_dir/node.key
+	EOF2
+
+    "$tls_dir/tlshd" -s -c "$tls_dir/tlshd.conf" > /tmp/tlshd.log 2>&1 &
+    sleep 1
+    pgrep -x tlshd > /dev/null || { cat /tmp/tlshd.log; return 1; }
+}
+
+function setup_server()
+{
+    local interface="$(ip -4 route show default | awk '{ print $5; exit }')"
+    local dir="/mnt/lustre/tcptest"
+
+    [[ -n "$(server_address)" ]] || { echo "no IPv4 address"; return 1; }
+
+    setup_certificates
+    start_tlshd
+
+    # whatever was loaded at boot did not have the option
+    "$LUSTRE_RMMOD" || true
+    export MODOPTS_KSOCKLND="tls=1"
+    load_lustre_modules
+    configure_lnet "$interface"
+    [[ "$(cat /sys/module/ksocklnd/parameters/tls)" == "1" ]]
+
+    setup_lustrefs
+
+    "$LFS" mkdir -i 0 "$dir"
+    cd "$dir"
+    echo "hello from the kernel client" > small
+    touch empty
+    dd if=/dev/urandom of=plain bs=1M count=5 status=none
+    "$LFS" setstripe -c 2 -S 1M striped
+    dd if=/dev/urandom of=striped bs=1M count=7 status=none
+    echo "tail" >> striped
+    md5sum small empty plain striped > MANIFEST
+    cd /
+    sync
+    "$LCTL" set_param -n ldlm.namespaces.*.lru_size=clear
+}
+
+test_1_tls_server()
+{
+    local rendezvous="$ktest_helper_dir"
+    local sessions
+    local waited=0
+
+    setup_server
+    sessions="$(tls_stat TlsRxSw)"
+
+    server_address > "$rendezvous/server.tmp"
+    mv "$rendezvous/server.tmp" "$rendezvous/server"
+
+    until [[ -f "$rendezvous/result" ]]; do
+	sleep 1
+	waited=$((waited + 1))
+	if ((waited > 240)); then
+	    echo "no result from the host side"
+	    cat /tmp/tlshd.log
+	    return 1
+	fi
+    done
+
+    cat "$rendezvous/client.log"
+    cat /tmp/tlshd.log
+    cat /proc/net/tls_stat
+    awk '{ print "tls_stat " $1 "=" $2 }' /proc/net/tls_stat
+    dmesg | grep -i "tls\|socklnd" | tail -30 || true
+
+    [[ "$(cat "$rendezvous/result")" == "0" ]]
+    # the kernel did the decrypting
+    (($(tls_stat TlsRxSw) > sessions))
+    (($(tls_stat TlsDecryptError) == 0))
+}
+
+# ksocklnd as the active side: it connects to the ping server on the host
+# (tools/lustre_tcp_ping_server.py), which wants a TLS session and a
+# certificate from the CA before it answers
+test_2_tls_client()
+{
+    local log="$ktest_helper_dir/ping-server.log"
+    local sessions="$(tls_stat TlsTxSw)"
+    local rc=0
+
+    "$LNETCTL" ping --timeout 30 "$(peer_address)@tcp" || rc=$?
+
+    cat "$log"
+    tail -20 /tmp/tlshd.log
+    dmesg | grep -i "tls\|socklnd" | tail -30 || true
+
+    ((rc == 0))
+    grep -q "answering ping" "$log"
+    grep -q "TLS: TLSv1.3" "$log"
+    grep -q "peer certificate: ((" "$log"
+    (($(tls_stat TlsTxSw) > sessions))
+    (($(tls_stat TlsDecryptError) == 0))
+}
+
+test_3_umount()
+{
+    cleanup_lustrefs
+}
+
+main "$@"
