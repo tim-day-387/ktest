@@ -517,6 +517,25 @@ kernel_opt()
     fi
 }
 
+# The make variables every kernel build step after the configuration needs.
+# Setting them again changes nothing, so each step may: the steps run in
+# subshells (run_quiet_with_status), which don't see each other's variables.
+kernel_makeargs()
+{
+    local arg
+
+    for arg in "${MAKEARGS[@]}"; do
+	[[ $arg == LOCALVERSION=* ]] && return
+    done
+
+    MAKEARGS+=("LOCALVERSION=${KTEST_LOCALVERSION:--ktest}")
+
+    # The in-tree cmd_zstd rules invoke $(ZSTD) single-threaded; at -22 --ultra
+    # the vmlinuz compression step is serial and visible in wall time. -T0
+    # spawns one worker per core.
+    MAKEARGS+=("ZSTD=zstd -T0")
+}
+
 configure_kernel()
 {
     local kconfig="$ktest_kernel_build/.config"
@@ -529,12 +548,7 @@ configure_kernel()
 
     log_verbose "kernel_config_require: ${ktest_kernel_config_require[@]}  ${ktest_kernel_config_require_soft[@]}"
 
-    MAKEARGS+=("LOCALVERSION=${KTEST_LOCALVERSION:--ktest}")
-
-    # The in-tree cmd_zstd rules invoke $(ZSTD) single-threaded; at -22 --ultra
-    # the vmlinuz compression step is serial and visible in wall time. -T0
-    # spawns one worker per core.
-    MAKEARGS+=("ZSTD=zstd -T0")
+    kernel_makeargs
 
     # EFI stub + initramfs support are required for the UKI boot path.
     # RD_ZSTD: mk-initramfs packs cpio with zstd.
@@ -557,7 +571,21 @@ configure_kernel()
     done
 }
 
-build_kernel()
+# What says whether the kernel image and the symbol versions external modules
+# are built against are still the ones build_kernel_image left.
+kernel_image_state()
+{
+    stat -c '%n %Y %s' "$ktest_kernel_build/vmlinux"	\
+	"$ktest_kernel_build/Module.symvers"
+}
+
+# The kernel build comes in two steps so that a caller can do other work next
+# to the second one (see build_native in qlkbuild); build_kernel runs both.
+#
+# build_kernel_image builds what an external module is built against: vmlinux,
+# every object of every module, and Module.symvers.  Not the final link of
+# the modules, and not the bzImage.
+build_kernel_image()
 {
     rm -rf "$ktest_kernel_binary"
     mkdir -p "$ktest_kernel_binary"
@@ -570,14 +598,33 @@ build_kernel()
 
     echo "compiler: $("$ktest_compiler" --version | head -n1)"
 
+    do_make -k KCFLAGS="-Werror=thread-safety" KBUILD_MODPOST_NOFINAL=1 vmlinux modules
+
+    install -m0644 "$ktest_kernel_build/vmlinux" "$ktest_kernel_binary/vmlinux"
+    install -m0644 "$ktest_kernel_build/.config" "$ktest_kernel_binary/config"
+
+    kernel_image_state > "$ktest_kernel_build/.ktest-image-state"
+}
+
+# build_kernel_modules builds the rest - the modules' final link (.mod.o, .ko,
+# BTF) and the bzImage - and installs the modules.  The make is the plain one
+# of the whole kernel: build_kernel_image left nothing else out of date.  If
+# this did build vmlinux or Module.symvers again, anything built against them
+# in the meantime can't be trusted.
+build_kernel_modules()
+{
+    kernel_makeargs
+
     do_make -k KCFLAGS="-Werror=thread-safety"
+
+    if [[ "$(kernel_image_state)" != "$(< "$ktest_kernel_build/.ktest-image-state")" ]]; then
+	echo "The kernel image was built again while linking the modules"
+	exit 1
+    fi
 
     local BOOT=$ktest_kernel_build/arch/$KERNEL_ARCH/boot
 
     install -m0644 "$BOOT/bzImage"	"$ktest_kernel_binary/vmlinuz"
-
-    install -m0644 "$ktest_kernel_build/vmlinux" "$ktest_kernel_binary/vmlinux"
-    install -m0644 "$ktest_kernel_build/.config" "$ktest_kernel_binary/config"
 
     # if there weren't actually any modules selected, make modules_install gets
     # confused:
@@ -594,6 +641,12 @@ build_kernel()
 
     local kernel_version=$(cat "$ktest_kernel_build/include/config/kernel.release")
     $DEPMOD -b "$ktest_kernel_binary/" -v $kernel_version
+}
+
+build_kernel()
+{
+    build_kernel_image
+    build_kernel_modules
 }
 
 build_uki()

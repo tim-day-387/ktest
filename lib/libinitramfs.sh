@@ -71,44 +71,26 @@ function initramfs_image_build() (
     cat "$TMPDIR/iid"
 )
 
-# mk_initramfs
+# initramfs_fill_base <dir>
 #
-# Bundles the modules from $ktest_kernel_binary/lib/modules, includes firmware
-# when ktest_uki_firmware is set and the NVIDIA userland payload when
-# build_nvidia staged one, and writes $ktest_kernel_binary/initramfs.  The
-# userspace comes from the image $ktest_initramfs_image names (an id from an
-# earlier initramfs_image_build), or a fresh build of it.
-#
-# Runs in a subshell so set -euo pipefail and the cleanup trap stay scoped to
-# this build and don't leak into the caller.
+# Puts into <dir> what the initramfs holds no matter which kernel was built:
+# the userspace from the container image $ktest_initramfs_image names (an id
+# from an earlier initramfs_image_build), or a fresh build of it, and, when
+# ktest_uki_firmware is set, the firmware copied wholesale.  Wants
+# initramfs_podman_env set up and set -e on.
 
-function mk_initramfs() (
-    set -euo pipefail
-
-    local FIRMWARE=false
-    [[ $ktest_uki_firmware == 1 ]] && FIRMWARE=true
-
-    local MODULES_DIR OUTPUT
-    MODULES_DIR="$(readlink -f "$ktest_kernel_binary/lib/modules")"
-    OUTPUT="$(readlink -f "$ktest_kernel_binary")/initramfs"
-
-    command -v podman &>/dev/null || { echo "podman not found - install podman"; exit 1; }
+function initramfs_fill_base()
+{
+    local INITRAMFS="$1"
 
     # The upstream linux-firmware checkout alongside ktest (cloned into the
     # ktest-runner container, see containers/Containerfile.ktest.u26).
     local FIRMWARE_DIR="$ktest_dir/../linux-firmware"
-    if $FIRMWARE && [[ ! -d $FIRMWARE_DIR ]]; then
+    if [[ $ktest_uki_firmware == 1 && ! -d $FIRMWARE_DIR ]]; then
 	echo "linux-firmware checkout not found at $FIRMWARE_DIR"
 	exit 1
     fi
 
-    local TMPDIR
-    TMPDIR="$(mktemp -d)"
-    trap 'rm -rf "$TMPDIR"' EXIT
-
-    initramfs_podman_env "$TMPDIR"
-
-    local INITRAMFS="$TMPDIR/initramfs"
     mkdir -p "$INITRAMFS"
 
     local image="${ktest_initramfs_image:-}"
@@ -126,6 +108,81 @@ function mk_initramfs() (
     podman export "$cid" | tar -C "$INITRAMFS" -xf -
     podman rm "$cid" >/dev/null
 
+    # Populate firmware. Copy /lib/firmware first as a base so distro-packaged
+    # firmware fills any gaps (e.g. GPU firmware not yet in linux-firmware upstream),
+    # then overlay the linux-firmware checkout on top so it takes precedence for
+    # chips it does have.
+    if [[ $ktest_uki_firmware == 1 ]]; then
+	mkdir -p "$INITRAMFS/lib/firmware"
+	local src
+	for src in /lib/firmware "$FIRMWARE_DIR"; do
+	    [[ -d "$src" ]] || continue
+	    echo "Copying firmware from $src..."
+	    cp -a "$src/i915" "$INITRAMFS/lib/firmware/" 2>/dev/null || true
+	    cp -a "$src/nvidia" "$INITRAMFS/lib/firmware/" 2>/dev/null || true
+	    find "$src" \( -name 'iwlwifi-*.ucode' -o -name 'iwlwifi-*.pnvm' \) | xargs -r cp -t "$INITRAMFS/lib/firmware/" 2>/dev/null || true
+	done
+    fi
+}
+
+# initramfs_stage_base <dir>
+#
+# initramfs_fill_base on its own, for a caller that runs it next to the kernel
+# build and hands <dir> to mk_initramfs as $ktest_initramfs_base.
+
+function initramfs_stage_base() (
+    set -euo pipefail
+
+    command -v podman &>/dev/null || { echo "podman not found - install podman"; exit 1; }
+
+    local TMPDIR
+    TMPDIR="$(mktemp -d)"
+    trap 'rm -rf "$TMPDIR"' EXIT
+
+    initramfs_podman_env "$TMPDIR"
+    initramfs_fill_base "$1"
+)
+
+# mk_initramfs
+#
+# Bundles the modules from $ktest_kernel_binary/lib/modules, includes firmware
+# when ktest_uki_firmware is set and the NVIDIA userland payload when
+# build_nvidia staged one, and writes $ktest_kernel_binary/initramfs.  The
+# rest of the tree is initramfs_fill_base's; if $ktest_initramfs_base names a
+# directory, that is one initramfs_stage_base filled already, and it is used
+# up here.
+#
+# Runs in a subshell so set -euo pipefail and the cleanup trap stay scoped to
+# this build and don't leak into the caller.
+
+function mk_initramfs() (
+    set -euo pipefail
+
+    local FIRMWARE=false
+    [[ $ktest_uki_firmware == 1 ]] && FIRMWARE=true
+
+    local MODULES_DIR OUTPUT
+    MODULES_DIR="$(readlink -f "$ktest_kernel_binary/lib/modules")"
+    OUTPUT="$(readlink -f "$ktest_kernel_binary")/initramfs"
+
+    command -v podman &>/dev/null || { echo "podman not found - install podman"; exit 1; }
+
+    local FIRMWARE_DIR="$ktest_dir/../linux-firmware"
+
+    local TMPDIR
+    TMPDIR="$(mktemp -d)"
+    local INITRAMFS="$TMPDIR/initramfs"
+    local base="${ktest_initramfs_base:-}"
+    trap 'rm -rf "$TMPDIR" ${base:+"$base"}' EXIT
+
+    initramfs_podman_env "$TMPDIR"
+
+    if [[ -n $base && -d $base ]]; then
+	mv "$base" "$INITRAMFS"
+    else
+	initramfs_fill_base "$INITRAMFS"
+    fi
+
     echo "Copying modules from $MODULES_DIR..."
     mkdir -p "$INITRAMFS/lib/modules"
     cp -a "$MODULES_DIR/." "$INITRAMFS/lib/modules/"
@@ -141,21 +198,9 @@ function mk_initramfs() (
 	   "$INITRAMFS/lib/nvidia/userland.squashfs"
     fi
 
-    # Populate firmware. Copy /lib/firmware first as a base so distro-packaged
-    # firmware fills any gaps (e.g. GPU firmware not yet in linux-firmware upstream),
-    # then overlay the linux-firmware checkout on top so it takes precedence for
-    # chips it does have.
     if $FIRMWARE; then
-	mkdir -p "$INITRAMFS/lib/firmware"
 	local fw_srcs=(/lib/firmware "$FIRMWARE_DIR")
 	local src
-	for src in "${fw_srcs[@]}"; do
-	    [[ -d "$src" ]] || continue
-	    echo "Copying firmware from $src..."
-	    cp -a "$src/i915" "$INITRAMFS/lib/firmware/" 2>/dev/null || true
-	    cp -a "$src/nvidia" "$INITRAMFS/lib/firmware/" 2>/dev/null || true
-	    find "$src" \( -name 'iwlwifi-*.ucode' -o -name 'iwlwifi-*.pnvm' \) | xargs -r cp -t "$INITRAMFS/lib/firmware/" 2>/dev/null || true
-	done
 
 	# Copy every firmware blob the packaged modules declare (modinfo -F
 	# firmware), preserving the path the driver requests it by.  This covers

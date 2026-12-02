@@ -75,6 +75,10 @@ function compute_localversion()
 
 export KTEST_LOCALVERSION=$(compute_localversion)
 
+# The trees git commits to here are overlays that go away with the container:
+# never repack them in the background.
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=gc.auto GIT_CONFIG_VALUE_0=0
+
 # Parse command
 CMD="${1:-}"
 shift $(( $# ? 1 : 0 ))
@@ -346,6 +350,42 @@ function memo_store()
     fi
 }
 
+# Work that doesn't need the kernel build runs next to it (see build_native).
+# early_start <name> <command>... runs the command in the background, with
+# its output in $ktest_tmp/early-<name>.log; early_done <name> says whether it
+# ran to the end.  If it didn't, whoever wanted the work does it again in the
+# usual place, where a failure shows up with the output of the step it is in.
+declare -A ktest_early_pids=()
+
+function early_start()
+{
+    local name="$1"
+    shift
+
+    get_tmpdir
+    (set -e; "$@"; touch "$ktest_tmp/early-$name.done") \
+	> "$ktest_tmp/early-$name.log" 2>&1 &
+    ktest_early_pids[$name]=$!
+}
+
+# Wait for the named early work.  Call this from the shell that started it,
+# not from a step run by run_quiet_with_status.
+function early_wait()
+{
+    local name
+
+    for name in "$@"; do
+	[[ -n "${ktest_early_pids[$name]:-}" ]] || continue
+	wait "${ktest_early_pids[$name]}" || true
+	unset "ktest_early_pids[$name]"
+    done
+}
+
+function early_done()
+{
+    [[ -n "$ktest_tmp" && -f "$ktest_tmp/early-$1.done" ]]
+}
+
 function cmd_run()
 {
     if [[ $# = 0 ]]; then
@@ -550,6 +590,13 @@ function stage_lustre_userland()
     find "$stage" \( -name '*.a' -o -name '*.la' \) -delete
 }
 
+# Stage the Lustre source into $ktest_lustre_build for build_osd_zfs.
+function stage_lustre_source()
+{
+    rsync --archive -r --exclude=.git --exclude=.jj "$ktest_lustre_source" "$ktest_lustre_build"
+    apply_lustre_patches
+}
+
 function build_osd_zfs()
 {
     local old="$PWD"
@@ -570,8 +617,7 @@ function build_osd_zfs()
     # to that one directory.  Pointing M= at lustre/osd-zfs would skip it.
     if [[ -f "$ktest_lustre_source/lustre_config.h" ]]; then
 	echo "Using cached lustre_config.h for osd-zfs build"
-	rsync --archive -r --exclude=.git --exclude=.jj "$ktest_lustre_source" "$ktest_lustre_build"
-	apply_lustre_patches
+	early_done lustre-source || stage_lustre_source
 	cp "$ktest_lustre_source/lustre_config.h" "$ktest_lustre_build/config.h"
 	check_file "$ktest_zfs_build/module/Module.symvers"
 	make -C "$ktest_kernel_build"				\
@@ -601,21 +647,28 @@ function validate_osd_zfs_build() {
     check_file "$ktest_lustre_build/lustre/osd-zfs/osd_zfs.ko"
 }
 
+function need_external_modules()
+{
+    [[ "$FSTYPE" == "zfs" || "$ktest_nvidia" == "1" ]]
+}
+
 # Build what the test asked for on top of the kernel build - ZFS with osd-zfs
-# (FSTYPE=zfs), the NVIDIA modules (config-nvidia-modules, ktest_nvidia=1) -
-# and install it into the kernel module tree.  Shared by the UKI-producing
-# native paths (cmd_build_native / cmd_package_native); cmd_build wires the
-# same steps inline around its out-of-tree Lustre build.
+# (FSTYPE=zfs), the NVIDIA modules (config-nvidia-modules, ktest_nvidia=1).
+# install_fs_modules puts them into the kernel module tree.  For the
+# UKI-producing native paths (see build_native); cmd_build wires the same
+# steps inline around its out-of-tree Lustre build.
 #
 # The NVIDIA build runs in the background next to the ZFS ones: both only
-# read the finished kernel build and write to their own directories.  Its
-# status line is printed once ZFS is through.
+# read the kernel build and write to their own directories.  Its status line
+# is printed once ZFS is through.
 function build_external_modules()
 {
     local test_name=$(basename "$ktest_test")
     local nvidia_pid=""
 
-    [[ "$FSTYPE" == "zfs" || "$ktest_nvidia" == "1" ]] || return 0
+    need_external_modules || return 0
+
+    early_wait zfs-source nvidia-source lustre-source
 
     if [[ "$ktest_nvidia" == "1" ]]; then
 	get_tmpdir
@@ -639,8 +692,75 @@ function build_external_modules()
 	[[ $ret == 0 ]] || exit 1
 	purge_build_junk "$ktest_nvidia_build"
     fi
+}
 
-    run_quiet_with_status "INSTALL FS MODULES [$test_name]" "DONE" install_fs_modules
+# The Lustre patch of the native builds leaves osd-zfs out (see
+# run_copy_builtin), so the Lustre source is only staged for a ZFS build
+# that has a cached lustre_config.h: without one build_osd_zfs configures
+# Lustre, which stages the source itself.  The patches applied to the staged
+# tree are not part of the kernel's patch summary.
+function stage_lustre_source_early()
+{
+    ktest_patch_summary=/dev/null
+    stage_lustre_source
+}
+
+# Build the kernel with Lustre in it, the external modules, the initramfs and
+# the UKI: the build of cmd_build_native and cmd_package_native.
+#
+# The steps don't run one after the other where they needn't:
+#
+# - from the start, next to the kernel build: staging the ZFS (with its
+#   autogen.sh), NVIDIA and Lustre sources, and filling the initramfs with
+#   everything but the modules
+# - once the kernel image and Module.symvers are there (build_kernel_image):
+#   the external modules build while the kernel's own modules are linked and
+#   installed (build_kernel_modules)
+function build_native()
+{
+    local test_name=$(basename "$ktest_test")
+    local kmod_pid ret=0
+
+    get_tmpdir
+
+    if [[ "$FSTYPE" == "zfs" ]]; then
+	early_start zfs-source stage_zfs_source
+	if [[ -f "$ktest_lustre_source/lustre_config.h" ]]; then
+	    early_start lustre-source stage_lustre_source_early
+	fi
+    fi
+    if [[ "$ktest_nvidia" == "1" && -d "$ktest_nvidia_source" ]]; then
+	early_start nvidia-source stage_nvidia_source
+    fi
+    early_start initramfs-base initramfs_stage_base "$ktest_tmp/initramfs-base"
+
+    run_quiet_with_status "KERNEL BUILD [$test_name]" "DONE" build_kernel_image
+    print_patch_summary
+
+    (run_quiet_with_status "KERNEL MODULES [$test_name]" "DONE" build_kernel_modules) \
+	> "$ktest_tmp/kmod-status" 2>&1 &
+    kmod_pid=$!
+
+    # Lustre is in-kernel here, but the Lustre patch omits osd-zfs: ZFS and
+    # osd-zfs are built out-of-tree, as are the NVIDIA modules, all installed
+    # into the module tree before the initramfs is packed.
+    build_external_modules
+
+    wait "$kmod_pid" || ret=$?
+    cat "$ktest_tmp/kmod-status"
+    [[ $ret == 0 ]] || exit 1
+
+    if need_external_modules; then
+	run_quiet_with_status "INSTALL FS MODULES [$test_name]" "DONE" install_fs_modules
+    fi
+
+    early_wait initramfs-base
+    if early_done initramfs-base; then
+	ktest_initramfs_base="$ktest_tmp/initramfs-base"
+    fi
+
+    run_quiet_with_status "INITRAMFS [$test_name]" "DONE" mk_initramfs
+    run_quiet_with_status "UKI [$test_name]" "DONE" build_uki
 }
 
 function apply_patches() {
@@ -767,6 +887,21 @@ function purge_previous_results()
     fi
 }
 
+# Give the index of the kernel tree a valid cache-tree before git commits to
+# it (git am, git commit).  Without one - jj leaves none in a colocated
+# checkout - the commit writes the tree object of every directory again.
+# They all exist, so git "freshens" the packs they are in with utime(), and
+# on the overlay pk mounts the kernel tree with that copies every pack up
+# into the container: gigabytes, twice per native-pkg run.  (pk also mounts
+# the pack directory read-only, so an object that happens to exist is written
+# loose instead.)  Only done when the index has nothing staged: read-tree
+# resets the index entries to HEAD, it keeps the stat data of unchanged files.
+function prime_kernel_index()
+{
+    git -C "$ktest_kernel_source" diff --cached --quiet HEAD 2> /dev/null || return 0
+    git -C "$ktest_kernel_source" read-tree -m HEAD || true
+}
+
 function run_copy_builtin()
 {
     local old="$PWD"
@@ -784,6 +919,8 @@ function run_copy_builtin()
 	rsync --archive -r --exclude=.git --exclude=.jj "$ktest_lustre_source" "$ktest_lustre_build"
 	apply_lustre_patches
     fi
+
+    prime_kernel_index
 
     # copy-builtin drops the osd-zfs tree: ZFS and osd-zfs are built
     # out-of-tree against the patched kernel (see cmd_build_native).
@@ -810,20 +947,31 @@ function run_copy_builtin()
     cd "$old"
 }
 
+# Stage the ZFS source into $ktest_zfs_build and generate its configure
+# script: the part of build_zfs_full that doesn't need the kernel build.
+function stage_zfs_source()
+{
+    rsync --archive -r --exclude=.git --exclude=.jj "$ktest_zfs_source" "$ktest_zfs_build"
+    sed -i 's/CDDL/GPL/' "$ktest_zfs_build/META"
+
+    export ARCH="$(uname -m)"
+    export LLVM="$(map_clang_version)"
+
+    (cd "$ktest_zfs_build" && ./autogen.sh)
+}
+
 function build_zfs_full()
 {
     local old="$PWD"
     local LINUX_OBJ="/tmp/ktest-out/kernel_build.x86_64/"
 
     cd "$ktest_zfs_build"
-    rsync --archive -r --exclude=.git --exclude=.jj "$ktest_zfs_source" "$ktest_zfs_build"
-    sed -i 's/CDDL/GPL/' "$ktest_zfs_build/META"
+    early_done zfs-source || stage_zfs_source
 
     # Configure ZFS - build modules first to generate Module.symvers
     export ARCH="$(uname -m)"
     export LLVM="$(map_clang_version)"
 
-    ./autogen.sh
     ./configure \
         --with-linux="$ktest_kernel_source" \
         --with-linux-obj="$LINUX_OBJ" \
@@ -886,6 +1034,16 @@ function stage_nvidia_userland()
     cp "$payload" "$ktest_kernel_binary/nvidia-userland.squashfs"
 }
 
+# Stage the NVIDIA source into $ktest_nvidia_build.
+function stage_nvidia_source()
+{
+    # Create our own build dir rather than relying on the startup mkdir, which is
+    # gated on the source dir and skipped on build paths (e.g. package_native)
+    # that don't otherwise touch it.
+    mkdir -p "$ktest_nvidia_build"
+    rsync --archive -r --exclude=.git --exclude=.jj "$ktest_nvidia_source" "$ktest_nvidia_build"
+}
+
 # Build the NVIDIA open-gpu-kernel-modules out-of-tree against the kernel under
 # test.  Mirrors build_zfs_full: rsync the sibling checkout into the build dir,
 # then build with the same compiler/arch the kernel used.  SYSSRC/SYSOUT point
@@ -906,12 +1064,8 @@ function build_nvidia()
 
     stage_nvidia_userland
 
-    # Create our own build dir rather than relying on the startup mkdir, which is
-    # gated on the source dir and skipped on build paths (e.g. package_native)
-    # that don't otherwise touch it.
-    mkdir -p "$ktest_nvidia_build"
+    early_done nvidia-source || stage_nvidia_source
     cd "$ktest_nvidia_build"
-    rsync --archive -r --exclude=.git --exclude=.jj "$ktest_nvidia_source" "$ktest_nvidia_build"
 
     export ARCH="$(uname -m)"
     export LLVM="$(map_clang_version)"
@@ -1197,6 +1351,7 @@ function prepare_linux_source()
 	echo "Lustre patch already applied, skipping..."
     else
 	echo "Applying Lustre patch..."
+	prime_kernel_index
 	git am "$ktest_out/lustre.patch"
     fi
 
@@ -1259,14 +1414,7 @@ function cmd_build_native()
 
     prepare_linux_source
     maybe_build_llvm
-    run_kernel_build
-
-    # Lustre is in-kernel here, but the Lustre patch omits osd-zfs: ZFS and
-    # osd-zfs are built out-of-tree, as are the NVIDIA modules, all installed
-    # into the module tree before the initramfs is packed.
-    build_external_modules
-    run_quiet_with_status "INITRAMFS [$(basename "$ktest_test")]" "DONE" mk_initramfs
-    run_quiet_with_status "UKI [$(basename "$ktest_test")]" "DONE" build_uki
+    build_native
 
     # Purge junk from ktest_out to save space
     find "$ktest_out" -name '*.o' -type f -delete
@@ -1333,11 +1481,7 @@ function cmd_package_native()
 
 	prepare_linux_source
 	maybe_build_llvm
-	run_kernel_build
-
-	build_external_modules
-	run_quiet_with_status "INITRAMFS [$(basename "$ktest_test")]" "DONE" mk_initramfs
-	run_quiet_with_status "UKI [$(basename "$ktest_test")]" "DONE" build_uki
+	build_native
 
 	if [[ -n "$key" ]] && memo_inputs_unchanged lustre zfs; then
 	    memo_store package-native "$key" 3 \

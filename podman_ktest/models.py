@@ -162,6 +162,25 @@ class ContainerJob:
                 }
             )
 
+        # git "freshens" a pack when asked to write an object that is already
+        # in it: a utime() on the pack file, which on the overlay copies the
+        # whole pack up into the container. The native jobs commit the Lustre
+        # patch to the kernel tree, and a kernel checkout holds gigabytes of
+        # packs. Read-only, the utime() fails and git writes the object loose.
+        if any(
+            v["destination"] == "/home/ktest/git/linux" for v in overlay_volumes
+        ):
+            pack_dir = Path(self.dirs["ktest_kernel_source"]) / ".git/objects/pack"
+            if pack_dir.is_dir():
+                mounts.append(
+                    {
+                        "type": "bind",
+                        "source": str(pack_dir),
+                        "target": "/home/ktest/git/linux/.git/objects/pack",
+                        "read_only": True,
+                    }
+                )
+
         environment = {}
 
         # Memoized build results (see qlkbuild). A result is only as good as
