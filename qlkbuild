@@ -172,6 +172,180 @@ function validate_lustre_build() {
     fi
 }
 
+# Memoization of whole build results (see cmd_generate_lustre_patch and
+# cmd_package_native).  pk bind-mounts a persistent host directory at
+# $ktest_memo_dir and passes the id of the image this container runs from; a
+# result is stored under a key hashing everything it was built from, and a
+# later run with the same key takes the stored result instead of rebuilding.
+ktest_memo_dir="/tmp/ktest-memo"
+
+# Whether results can be memoized in this run.  Without the image id there is
+# no telling what toolchain and ktest scripts a stored result came from, and
+# a custom LLVM tree (see maybe_build_llvm) is not part of any key.
+function memo_enabled()
+{
+    [[ -d "$ktest_memo_dir" && -w "$ktest_memo_dir" ]] || return 1
+    [[ -n "${KTEST_IMAGE_ID:-}" ]] || return 1
+    [[ ! -f "$ktest_llvm_source/llvm/CMakeLists.txt" ]] || return 1
+}
+
+# Print a hash of the content of a source tree: for a git checkout the commit
+# plus every uncommitted change and every untracked file (ignored ones too,
+# the builds rsync the whole tree), otherwise every file.  Version control
+# metadata is not content.  Untracked files go through tar so that links and
+# modes count and nothing depends on timestamps or ownership.
+function tree_state()
+{
+    local dir="$1"
+    local tar_args=(--null --no-recursion -T - -cf - --mtime=@0 --owner=0
+		    --group=0 --numeric-owner)
+    local head changes others
+
+    cd "$dir" || return 1
+
+    if head=$(git rev-parse --verify -q HEAD 2> /dev/null); then
+	changes=$(git diff HEAD --binary | sha256sum) || return 1
+	others=$(git ls-files -z --others -- . ':!.jj' |
+		     tar "${tar_args[@]}" | sha256sum) || return 1
+    else
+	head="none"
+	changes="none"
+	others=$(find . \( -name .git -o -name .jj \) -prune -o \
+		      \( -type f -o -type l \) -print0 | sort -z |
+		     tar "${tar_args[@]}" | sha256sum) || return 1
+    fi
+
+    echo "$head ${changes%% *} ${others%% *}"
+}
+
+# The inputs a memo key is made of.  Each memo_input_<name> prints one input
+# and fails if it can't tell.
+function memo_input_kernel()
+{
+    tree_state "$ktest_kernel_source"
+}
+
+function memo_input_lustre()
+{
+    tree_state "$ktest_lustre_source"
+}
+
+function memo_input_zfs()
+{
+    [[ -d "$ktest_zfs_source" ]] || return 0
+    tree_state "$ktest_zfs_source"
+}
+
+# The Lustre patch the kernel is built with, less the commit id and date
+# git format-patch stamped it with.
+function memo_input_patch()
+{
+    local sum
+
+    sum=$(sed '1d;2,5{/^Date: /d}' "$ktest_out/lustre.patch" | sha256sum) || return 1
+    echo "${sum%% *}"
+}
+
+function memo_input_initramfs_image()
+{
+    initramfs_image_build 2> "$ktest_tmp/initramfs-image-build.log"
+}
+
+# Names the Lustre and ZFS commits and today's date: part of the kernel release.
+function memo_input_localversion()
+{
+    echo "$KTEST_LOCALVERSION"
+}
+
+# Print the memo key for a result of kind $1.  Every result depends on the
+# container image (toolchain, ktest scripts, bundled sources), the kernel and
+# Lustre trees, and the test with its build settings; the remaining arguments
+# name further memo_input_<name> inputs.  The inputs are worked out side by
+# side (hashing the kernel tree alone takes seconds) and left in
+# $ktest_tmp/memo-input-<name>.  Prints nothing if an input can't be told.
+# Run this in a command substitution, after get_tmpdir.
+function memo_key()
+{
+    local kind="$1"
+    shift
+    local inputs=(kernel lustre "$@")
+    local name
+
+    for name in "${inputs[@]}"; do
+	rm -f "$ktest_tmp/memo-input-$name"
+	if "memo_input_$name" > "$ktest_tmp/memo-input-$name.tmp"; then
+	    mv "$ktest_tmp/memo-input-$name.tmp" "$ktest_tmp/memo-input-$name"
+	fi &
+    done
+    wait
+
+    for name in "${inputs[@]}"; do
+	if [[ ! -f "$ktest_tmp/memo-input-$name" ]]; then
+	    return 0
+	fi
+    done
+
+    {
+	echo "$kind v1"
+	echo "image $KTEST_IMAGE_ID"
+	echo "test $ktest_test $ktest_testargs"
+	echo "env $FSTYPE $CC $ktest_arch"
+	for name in "${inputs[@]}"; do
+	    echo "$name $(< "$ktest_tmp/memo-input-$name")"
+	done
+    } | sha256sum | cut -d' ' -f1
+}
+
+# Whether the named inputs still are what memo_key found.  A tree edited
+# while it was being built from is not what the key says it is, so the result
+# must not be stored under it.  (No telling for the kernel tree, which the
+# build patches.)
+function memo_inputs_unchanged()
+{
+    local name
+
+    for name in "$@"; do
+	if [[ "$("memo_input_$name")" != "$(< "$ktest_tmp/memo-input-$name")" ]]; then
+	    echo "The $name tree changed during the build, not keeping the result"
+	    return 1
+	fi
+    done
+}
+
+# memo_hit <kind> <key>: is there a stored result?  Marks it recently used.
+function memo_hit()
+{
+    [[ -f "$ktest_memo_dir/$1/$2/.complete" ]] || return 1
+    touch "$ktest_memo_dir/$1/$2" 2>/dev/null || true
+}
+
+# memo_store <kind> <key> <keep> <file>...: store the files as the result for
+# the key, keeping only the <keep> most recently used results of that kind.
+# The result is synced and then appears in one rename, so a later or
+# concurrent run sees all of it or none.  Failing to store is not an error:
+# the build itself succeeded.
+function memo_store()
+{
+    local kind="$1" key="$2" keep="$3"
+    shift 3
+    local base="$ktest_memo_dir/$kind"
+    local tmp=""
+
+    if mkdir -p "$base" && chmod 777 "$base" &&
+	    tmp=$(mktemp -d "$base/.tmp.XXXXXX") && chmod 777 "$tmp" &&
+	    cp "$@" "$tmp/" && touch "$tmp/.complete" &&
+	    sync "$tmp"/* "$tmp/.complete" "$tmp" &&
+	    rm -rf "${base:?}/$key" && mv -T "$tmp" "$base/$key"; then
+	# Leftovers of interrupted stores, then all but the newest results
+	find "$base" -maxdepth 1 -name '.tmp.*' -mmin +120 \
+	     -exec rm -rf {} + 2> /dev/null || true
+	ls -1dt "$base"/*/ | tail -n +$((keep + 1)) | xargs -r rm -rf || true
+    else
+	echo "WARNING: could not store the $kind result in $ktest_memo_dir"
+	[[ -z "$tmp" ]] || rm -rf "$tmp"
+    fi
+}
+
 function cmd_run()
 {
     if [[ $# = 0 ]]; then
@@ -233,7 +407,7 @@ function configure_lustre()
     local LINUX_OBJ="/tmp/ktest-out/kernel_build.x86_64/"
     local SUBARCH="x86"
 
-    rsync --archive -r --exclude=.git "$ktest_lustre_source" "$ktest_lustre_build"
+    rsync --archive -r --exclude=.git --exclude=.jj "$ktest_lustre_source" "$ktest_lustre_build"
     apply_lustre_patches
 
     # No strict errors
@@ -396,7 +570,7 @@ function build_osd_zfs()
     # to that one directory.  Pointing M= at lustre/osd-zfs would skip it.
     if [[ -f "$ktest_lustre_source/lustre_config.h" ]]; then
 	echo "Using cached lustre_config.h for osd-zfs build"
-	rsync --archive -r --exclude=.git "$ktest_lustre_source" "$ktest_lustre_build"
+	rsync --archive -r --exclude=.git --exclude=.jj "$ktest_lustre_source" "$ktest_lustre_build"
 	apply_lustre_patches
 	cp "$ktest_lustre_source/lustre_config.h" "$ktest_lustre_build/config.h"
 	check_file "$ktest_zfs_build/module/Module.symvers"
@@ -427,15 +601,46 @@ function validate_osd_zfs_build() {
     check_file "$ktest_lustre_build/lustre/osd-zfs/osd_zfs.ko"
 }
 
-function maybe_build_zfs()
+# Build what the test asked for on top of the kernel build - ZFS with osd-zfs
+# (FSTYPE=zfs), the NVIDIA modules (config-nvidia-modules, ktest_nvidia=1) -
+# and install it into the kernel module tree.  Shared by the UKI-producing
+# native paths (cmd_build_native / cmd_package_native); cmd_build wires the
+# same steps inline around its out-of-tree Lustre build.
+#
+# The NVIDIA build runs in the background next to the ZFS ones: both only
+# read the finished kernel build and write to their own directories.  Its
+# status line is printed once ZFS is through.
+function build_external_modules()
 {
-    [[ "$FSTYPE" == "zfs" ]] || return 0
+    local test_name=$(basename "$ktest_test")
+    local nvidia_pid=""
 
-    run_quiet_with_status "ZFS BUILD [$(basename "$ktest_test")]" "DONE" build_zfs_full
-    run_quiet_with_status "OSD-ZFS BUILD [$(basename "$ktest_test")]" "DONE" build_osd_zfs
-    purge_build_junk "$ktest_zfs_build"
-    purge_build_junk "$ktest_lustre_build"
-    run_quiet_with_status "INSTALL FS MODULES [$(basename "$ktest_test")]" "DONE" install_fs_modules
+    [[ "$FSTYPE" == "zfs" || "$ktest_nvidia" == "1" ]] || return 0
+
+    if [[ "$ktest_nvidia" == "1" ]]; then
+	get_tmpdir
+	(run_quiet_with_status "NVIDIA BUILD [$test_name]" "DONE" build_nvidia) \
+	    > "$ktest_tmp/nvidia-status" 2>&1 &
+	nvidia_pid=$!
+    fi
+
+    if [[ "$FSTYPE" == "zfs" ]]; then
+	run_quiet_with_status "ZFS BUILD [$test_name]" "DONE" build_zfs_full
+	run_quiet_with_status "OSD-ZFS BUILD [$test_name]" "DONE" build_osd_zfs
+	purge_build_junk "$ktest_zfs_build"
+	purge_build_junk "$ktest_lustre_build"
+    fi
+
+    if [[ -n "$nvidia_pid" ]]; then
+	local ret=0
+
+	wait "$nvidia_pid" || ret=$?
+	cat "$ktest_tmp/nvidia-status"
+	[[ $ret == 0 ]] || exit 1
+	purge_build_junk "$ktest_nvidia_build"
+    fi
+
+    run_quiet_with_status "INSTALL FS MODULES [$test_name]" "DONE" install_fs_modules
 }
 
 function apply_patches() {
@@ -576,7 +781,7 @@ function run_copy_builtin()
     # copy-builtin and the Lustre tree are present. copy-builtin itself
     # reuses the cached lustre_config.h from the Lustre tree when one exists.
     if [[ ! -x ./copy-builtin ]]; then
-	rsync --archive -r --exclude=.git "$ktest_lustre_source" "$ktest_lustre_build"
+	rsync --archive -r --exclude=.git --exclude=.jj "$ktest_lustre_source" "$ktest_lustre_build"
 	apply_lustre_patches
     fi
 
@@ -611,7 +816,7 @@ function build_zfs_full()
     local LINUX_OBJ="/tmp/ktest-out/kernel_build.x86_64/"
 
     cd "$ktest_zfs_build"
-    rsync --archive -r --exclude=.git "$ktest_zfs_source" "$ktest_zfs_build"
+    rsync --archive -r --exclude=.git --exclude=.jj "$ktest_zfs_source" "$ktest_zfs_build"
     sed -i 's/CDDL/GPL/' "$ktest_zfs_build/META"
 
     # Configure ZFS - build modules first to generate Module.symvers
@@ -706,7 +911,7 @@ function build_nvidia()
     # that don't otherwise touch it.
     mkdir -p "$ktest_nvidia_build"
     cd "$ktest_nvidia_build"
-    rsync --archive -r --exclude=.git "$ktest_nvidia_source" "$ktest_nvidia_build"
+    rsync --archive -r --exclude=.git --exclude=.jj "$ktest_nvidia_source" "$ktest_nvidia_build"
 
     export ARCH="$(uname -m)"
     export LLVM="$(map_clang_version)"
@@ -719,20 +924,6 @@ function build_nvidia()
     validate_nvidia_build
 
     cd "$old"
-}
-
-# Build the NVIDIA modules and install them into the kernel module tree when the
-# test opted in via config-nvidia-modules (ktest_nvidia=1, threaded through the
-# deps phase).  Shared by every UKI-producing path (cmd_build_native /
-# cmd_package_native) so the driver gets bundled consistently; cmd_build wires
-# the same steps inline because it already runs install_fs_modules for lustre/zfs.
-function maybe_build_nvidia()
-{
-    [[ "$ktest_nvidia" == "1" ]] || return 0
-
-    run_quiet_with_status "NVIDIA BUILD [$(basename "$ktest_test")]" "DONE" build_nvidia
-    purge_build_junk "$ktest_nvidia_build"
-    run_quiet_with_status "INSTALL FS MODULES [$(basename "$ktest_test")]" "DONE" install_fs_modules
 }
 
 # Build a custom LLVM/Clang toolchain from an llvm-project checkout sitting as
@@ -1073,8 +1264,7 @@ function cmd_build_native()
     # Lustre is in-kernel here, but the Lustre patch omits osd-zfs: ZFS and
     # osd-zfs are built out-of-tree, as are the NVIDIA modules, all installed
     # into the module tree before the initramfs is packed.
-    maybe_build_zfs
-    maybe_build_nvidia
+    build_external_modules
     run_quiet_with_status "INITRAMFS [$(basename "$ktest_test")]" "DONE" mk_initramfs
     run_quiet_with_status "UKI [$(basename "$ktest_test")]" "DONE" build_uki
 
@@ -1105,33 +1295,70 @@ function uki_image_name()
     echo "UkImage-$(date +%m-%d-%y-%H%M)-${adjectives[$((16#${md5:0:2}))]}-${adjectives[$((16#${md5:2:2}))]}-${nouns[$((16#${md5:4:2}))]}"
 }
 
+# Build the UKI of the lustre_root_modules test and drop it, named by
+# uki_image_name, into the package output directory with its kernel config.
+#
+# The result is memoized: when nothing it is built from has changed since an
+# earlier run - the container image, the kernel, Lustre and ZFS trees, the
+# Lustre patch, the initramfs base image, the date in the kernel release -
+# that run's UKI is packaged again instead of building one.
 function cmd_package_native()
 {
     ktest_test="$ktest_dir/tests/fs/lustre/lustre_root_modules.ktest"
     ktest_testargs=""
     parse_test_deps "$ktest_test"
 
-    prepare_linux_source
-    maybe_build_llvm
-    run_kernel_build
-
-    maybe_build_zfs
-    maybe_build_nvidia
-    run_quiet_with_status "INITRAMFS [$(basename "$ktest_test")]" "DONE" mk_initramfs
-    run_quiet_with_status "UKI [$(basename "$ktest_test")]" "DONE" build_uki
-
-    # Copy kernel image to output directory
     local output_dir="/tmp/ktest-output"
-    local uki_name
-    uki_name=$(uki_image_name "$ktest_kernel_binary/uki.efi")
-    cp "$ktest_kernel_binary/config" "$output_dir/"
-    cp "$ktest_kernel_binary/uki.efi" "$output_dir/$uki_name"
-    echo "Packaged UKI: $uki_name"
+    local key="" memo="" uki_name
 
-    # Purge junk from ktest_out to save space
-    find "$ktest_out" -name '*.o' -type f -delete
+    # The image is staged under a hidden name and gets its real one when complete
+    local staged="$output_dir/.UkImage.$HOSTNAME.$$"
+
+    if memo_enabled; then
+	get_tmpdir
+	key=$(memo_key package-native zfs patch initramfs_image localversion)
+	memo="$ktest_memo_dir/package-native/$key"
+    fi
+
+    if [[ -n "$key" ]] && memo_hit package-native "$key" &&
+	   cp "$memo/uki.efi" "$staged" && cp "$memo/config" "$output_dir/"; then
+	echo "Nothing changed since UKI ${key:0:12} was built, packaging it again"
+    else
+	rm -f "$staged"
+
+	if [[ -n "$key" ]]; then
+	    # mk_initramfs needn't build the image the key was made from again
+	    ktest_initramfs_image=$(< "$ktest_tmp/memo-input-initramfs_image")
+	fi
+
+	prepare_linux_source
+	maybe_build_llvm
+	run_kernel_build
+
+	build_external_modules
+	run_quiet_with_status "INITRAMFS [$(basename "$ktest_test")]" "DONE" mk_initramfs
+	run_quiet_with_status "UKI [$(basename "$ktest_test")]" "DONE" build_uki
+
+	if [[ -n "$key" ]] && memo_inputs_unchanged lustre zfs; then
+	    memo_store package-native "$key" 3 \
+		"$ktest_kernel_binary/config" "$ktest_kernel_binary/uki.efi"
+	fi
+
+	cp "$ktest_kernel_binary/config" "$output_dir/"
+	cp "$ktest_kernel_binary/uki.efi" "$staged"
+    fi
+
+    uki_name=$(uki_image_name "$staged")
+    mv "$staged" "$output_dir/$uki_name"
+    echo "Packaged UKI: $uki_name"
 }
 
+# Generate the patch that adds Lustre to the kernel tree (run_copy_builtin),
+# leaving it in $ktest_out for the build job and in the package output
+# directory.
+#
+# The result is memoized: when the container image and the kernel and Lustre
+# trees are those of an earlier run, that run's patch is used again.
 function cmd_generate_lustre_patch()
 {
     if [[ $# = 0 ]]; then
@@ -1144,6 +1371,21 @@ function cmd_generate_lustre_patch()
     ktest_testargs="$@"
     parse_test_deps "$ktest_test"
 
+    local patch_output_dir="/tmp/ktest-output"
+    local key=""
+
+    if memo_enabled; then
+	get_tmpdir
+	key=$(memo_key lustre-patch)
+    fi
+
+    if [[ -n "$key" ]] && memo_hit lustre-patch "$key" &&
+	   cp "$ktest_memo_dir/lustre-patch/$key/lustre.patch" "$ktest_out/"; then
+	echo "Nothing changed since Lustre patch ${key:0:12} was generated, using it again"
+	mkdir -p "$patch_output_dir"
+	cp "$ktest_out/lustre.patch" "$patch_output_dir/"
+	return
+    fi
 
     # Use cached lustre_config.h from the lustre tree if available,
     # otherwise run full Lustre configure to generate one.
@@ -1156,6 +1398,10 @@ function cmd_generate_lustre_patch()
     fi
 
     run_copy_builtin
+
+    if [[ -n "$key" ]] && memo_inputs_unchanged lustre; then
+	memo_store lustre-patch "$key" 8 "$ktest_out/lustre.patch"
+    fi
 }
 
 if [[ $(type -t "cmd_$CMD") == function ]]; then

@@ -69,6 +69,7 @@ class ContainerJob:
     mount_ktest_out: bool = False
     mount_ktest_lib: bool = False
     package_dir: Optional[str] = None
+    memo_dir: Optional[str] = None
     is_vm_run: bool = False
     no_cleanup: bool = False
 
@@ -161,13 +162,27 @@ class ContainerJob:
                 }
             )
 
+        environment = {}
+
+        # Memoized build results (see qlkbuild). A result is only as good as
+        # the image it was built in, so tell the build which one this is.
+        if self.memo_dir:
+            mounts.append(
+                {
+                    "type": "bind",
+                    "source": self.memo_dir,
+                    "target": "/tmp/ktest-memo",
+                    "read_only": False,
+                }
+            )
+            environment["KTEST_IMAGE_ID"] = client.images.get(self.image).id
+
         # The initramfs build (lib/libinitramfs.sh) runs `podman` inside the
         # job container to build and export its container image.  A rootless
         # keep-id container can't nest another rootless podman, so expose the
         # host's podman socket instead and point CONTAINER_HOST at it: podman
         # inside the container transparently goes remote, images build in the
         # host's storage, and the layer cache is shared across jobs.
-        environment = {}
         socket_url = get_podman_socket(podman_socket)
         if socket_url.startswith("unix://"):
             host_socket = socket_url[len("unix://") :]

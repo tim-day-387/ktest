@@ -299,6 +299,7 @@ def run_build_lustre(
     ccache_dir=None,
     no_cleanup=False,
     package_dir=None,
+    memo_dir=None,
 ):
     """Run a Lustre build job."""
     task_name = get_task_name(job_config, "build")
@@ -359,6 +360,7 @@ def run_build_lustre(
             get_ktest_out_archive=should_get_archive,
             mount_ktest_out=should_mount_output,
             package_dir=package_dir,
+            memo_dir=memo_dir,
             no_cleanup=no_cleanup,
         )
         return_code = job.run(client, podman_socket=podman_socket)
@@ -379,6 +381,7 @@ def run_package(
     ccache_dir=None,
     no_cleanup=False,
     package_dir=None,
+    memo_dir=None,
     goal="package",
 ):
     """Run a package build job."""
@@ -413,6 +416,7 @@ def run_package(
             mount_ktest_out=True,
             mount_ktest_lib=build_config.get("mount_ktest_lib", False),
             package_dir=package_dir,
+            memo_dir=memo_dir,
             no_cleanup=no_cleanup,
         )
         return_code = job.run(client, podman_socket=podman_socket)
@@ -483,6 +487,7 @@ def run_job_config(
     ccache_dir=None,
     no_cleanup=False,
     package_dir=None,
+    memo_dir=None,
 ):
     """Run a job from a job configuration object."""
     platform = job_config["platform"]
@@ -519,6 +524,7 @@ def run_job_config(
             ccache_dir,
             no_cleanup,
             package_dir,
+            memo_dir,
         )
     elif job_config.get("package", False):
         return_code, runtime, task_name = run_package(
@@ -533,6 +539,7 @@ def run_job_config(
             ccache_dir,
             no_cleanup,
             package_dir,
+            memo_dir,
         )
     elif job_config.get("dkms", False):
         return_code, runtime, task_name = run_dkms(
@@ -547,6 +554,7 @@ def run_job_config(
             ccache_dir,
             no_cleanup,
             package_dir,
+            memo_dir,
         )
     elif job_config.get("tool", False):
         return_code, runtime, task_name = run_tool(

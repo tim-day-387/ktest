@@ -30,6 +30,7 @@ from ..jobs import (
 from ..local_site import generate_local_site
 from ..utils import (
     get_ccache_dir,
+    get_memo_dir,
     get_package_dir,
     create_source_tarballs,
     get_git_hash,
@@ -241,6 +242,7 @@ def cmd_job(
     # Resolve ccache and package output directories
     ccache_dir = get_ccache_dir(shared_filesystem)
     package_dir = get_package_dir(shared_filesystem)
+    memo_dir = get_memo_dir(shared_filesystem)
 
     use_tarball_input = args.tarball_input
 
@@ -430,6 +432,7 @@ def cmd_job(
             ccache_dir,
             job_no_cleanup,
             package_dir,
+            memo_dir,
         )
         return future
 

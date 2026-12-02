@@ -19,6 +19,7 @@ from .utils import (
     get_podman_client,
     get_podman_socket,
     get_ccache_dir,
+    get_memo_dir,
     get_package_dir,
     is_in_home,
 )
@@ -247,6 +248,7 @@ def valid_env(podman_socket=None, shared_filesystem=None):
     """
     ccache_dir = get_ccache_dir(shared_filesystem)
     package_dir = get_package_dir(shared_filesystem)
+    memo_dir = get_memo_dir(shared_filesystem)
     errors: List[ValidationError] = []
     check_lines: List[str] = []
 
@@ -282,6 +284,12 @@ def valid_env(podman_socket=None, shared_filesystem=None):
                 (
                     "Checking ccache directory writable",
                     lambda: _validate_ccache_writable(client, ccache_dir),
+                ),
+                (
+                    "Creating memo directory",
+                    lambda: _validate_host_directory(
+                        client, memo_dir, "memo_directory", "memo"
+                    ),
                 ),
             ]
 

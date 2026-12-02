@@ -118,6 +118,21 @@ def get_ccache_dir(shared_filesystem_path=None):
     return str(ccache_dir.resolve())
 
 
+def get_memo_dir(shared_filesystem_path=None):
+    """Resolve the directory for memoized build results (see qlkbuild).
+
+    Sits next to the ccache directory: both are caches that persist across
+    runs and are bind-mounted into job containers.
+
+    Args:
+        shared_filesystem_path: Optional path from --shared-filesystem argument
+
+    Returns:
+        Path to the memo directory on the host
+    """
+    return str(Path(get_ccache_dir(shared_filesystem_path)).parent / "memo")
+
+
 def get_package_dir(shared_filesystem_path=None):
     """Resolve the package output directory (built RPMs/DEBs) based on shared
     filesystem argument.

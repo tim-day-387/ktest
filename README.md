@@ -22,6 +22,12 @@ pk job lustre-ci                        # a .group file
 
 Results go to `/tmp/ktest-results`. Packages go to `/tmp/ktest-packages`.
 
+`pk job native/native-pkg` packages the UKI of an earlier run again when
+nothing it is built from has changed (the ktest-runner image, the kernel,
+Lustre and ZFS trees, the day's date in the kernel release), and every native
+job reuses its Lustre kernel patch the same way. These results are kept in
+`~/.cache/ktest/memo`; delete it to force a rebuild.
+
 Run a command in the container directly:
 
 ```

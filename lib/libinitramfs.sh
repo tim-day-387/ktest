@@ -16,11 +16,68 @@
 INITRAMFS_IMAGE_TAG=localhost/ktest-initramfs:latest
 INITRAMFS_IMAGE_BASE=docker.io/library/ubuntu:26.04
 
+# initramfs_podman_env <dir>
+#
+# The podman remote client requires $XDG_CONFIG_HOME (~/.config) and
+# $XDG_DATA_HOME (~/.local/share) to be owned by the invoking uid.  Under
+# --userns=keep-id the job may run as a host uid other than ktest (1000),
+# which owns those dirs in the image, so use throwaway dirs under <dir>.
+
+function initramfs_podman_env()
+{
+    export XDG_CONFIG_HOME="$1/xdg/config" XDG_DATA_HOME="$1/xdg/data"
+    mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
+}
+
+# initramfs_image_build
+#
+# Builds the initramfs container image and prints its id; the build log goes
+# to stderr.  Idempotent - re-runs use podman's layer cache, so a no-op
+# rebuild is fast.  Builds from a staged context holding only the files the
+# Containerfile COPYs: the whole context is tarred up per build, and when
+# podman runs remote (CONTAINER_HOST inside the pk job containers, see
+# podman_ktest/models.py) it would otherwise stream all of $ktest_dir (.git,
+# target/, ...) over the socket.
+
+function initramfs_image_build() (
+    set -euo pipefail
+
+    command -v podman &>/dev/null || { echo "podman not found - install podman" >&2; exit 1; }
+
+    local TMPDIR
+    TMPDIR="$(mktemp -d)"
+    trap 'rm -rf "$TMPDIR"' EXIT
+
+    initramfs_podman_env "$TMPDIR"
+
+    local CTX="$TMPDIR/context"
+    mkdir -p "$CTX/conf" "$CTX/containers" "$CTX/init"
+    cp "$ktest_dir/conf/modparams.conf" \
+       "$ktest_dir/conf/setparams.conf" "$CTX/conf/"
+    cp "$ktest_dir/containers/Containerfile.initramfs" "$CTX/containers/"
+    cp "$ktest_dir/init/init" "$ktest_dir/init/boot" \
+       "$ktest_dir/init/mount.lustreroot" "$CTX/init/"
+
+    # No relying on set -e from here: a caller testing this function's status
+    # switches it off
+    podman build \
+	--build-arg "BASE=$INITRAMFS_IMAGE_BASE" \
+	-f "$CTX/containers/Containerfile.initramfs" \
+	-t "$INITRAMFS_IMAGE_TAG" \
+	--iidfile "$TMPDIR/iid" \
+	"$CTX" >&2 || exit 1
+
+    [[ -s "$TMPDIR/iid" ]] || exit 1
+    cat "$TMPDIR/iid"
+)
+
 # mk_initramfs
 #
 # Bundles the modules from $ktest_kernel_binary/lib/modules, includes firmware
 # when ktest_uki_firmware is set and the NVIDIA userland payload when
-# build_nvidia staged one, and writes $ktest_kernel_binary/initramfs.
+# build_nvidia staged one, and writes $ktest_kernel_binary/initramfs.  The
+# userspace comes from the image $ktest_initramfs_image names (an id from an
+# earlier initramfs_image_build), or a fresh build of it.
 #
 # Runs in a subshell so set -euo pipefail and the cleanup trap stay scoped to
 # this build and don't leak into the caller.
@@ -49,42 +106,23 @@ function mk_initramfs() (
     TMPDIR="$(mktemp -d)"
     trap 'rm -rf "$TMPDIR"' EXIT
 
-    # The podman remote client requires $XDG_CONFIG_HOME (~/.config) and
-    # $XDG_DATA_HOME (~/.local/share) to be owned by the invoking uid.  Under
-    # --userns=keep-id the job may run as a host uid other than ktest (1000),
-    # which owns those dirs in the image, so use throwaway dirs instead.
-    export XDG_CONFIG_HOME="$TMPDIR/xdg/config" XDG_DATA_HOME="$TMPDIR/xdg/data"
-    mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
+    initramfs_podman_env "$TMPDIR"
 
     local INITRAMFS="$TMPDIR/initramfs"
     mkdir -p "$INITRAMFS"
 
-    # Build the initramfs container image.  Idempotent - re-runs use podman's
-    # layer cache, so a no-op rebuild is fast.  Build from a staged context
-    # holding only the files the Containerfile COPYs: the whole context is
-    # tarred up per build, and when podman runs remote (CONTAINER_HOST inside
-    # the pk job containers, see podman_ktest/models.py) it would otherwise
-    # stream all of $ktest_dir (.git, target/, ...) over the socket.
-    echo "Building initramfs container image ($INITRAMFS_IMAGE_TAG)..."
-    local CTX="$TMPDIR/context"
-    mkdir -p "$CTX/conf" "$CTX/containers" "$CTX/init"
-    cp "$ktest_dir/conf/modparams.conf" \
-       "$ktest_dir/conf/setparams.conf" "$CTX/conf/"
-    cp "$ktest_dir/containers/Containerfile.initramfs" "$CTX/containers/"
-    cp "$ktest_dir/init/init" "$ktest_dir/init/boot" \
-       "$ktest_dir/init/mount.lustreroot" "$CTX/init/"
-    podman build \
-	--build-arg "BASE=$INITRAMFS_IMAGE_BASE" \
-	-f "$CTX/containers/Containerfile.initramfs" \
-	-t "$INITRAMFS_IMAGE_TAG" \
-	"$CTX"
+    local image="${ktest_initramfs_image:-}"
+    if [[ -z $image ]]; then
+	echo "Building initramfs container image ($INITRAMFS_IMAGE_TAG)..."
+	image=$(initramfs_image_build)
+    fi
 
     # Extract the image into the staging tree.  No xattrs: rootless tar can't
     # set system.* xattrs, and nothing in the initramfs needs file caps - the
     # shell runs as root anyway.
     echo "Extracting initramfs container image..."
     local cid
-    cid=$(podman create "$INITRAMFS_IMAGE_TAG" /bin/true)
+    cid=$(podman create "$image" /bin/true)
     podman export "$cid" | tar -C "$INITRAMFS" -xf -
     podman rm "$cid" >/dev/null
 
