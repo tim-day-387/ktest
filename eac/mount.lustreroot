@@ -1,0 +1,153 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# mount.lustreroot [--no-mgs] [--ip <addr>] <fsname> <pool> <path>
+#
+# The stock-Lustre version of init/mount.lustreroot: bring up the local
+# server targets of an already imported ZFS pool (pool/<fsname>-mgs_mdt,
+# pool/<fsname>-ost0, pool/<fsname>-ost1) under /mnt/<svname> and mount
+# the client on <path>, using only what an unpatched Lustre release
+# accepts.
+#
+# The ktest kernels mount everything with network=lo.  A stock server
+# refuses that: a target must have a NID other than 0@lo to register
+# with.  So give LNet one that needs no network: a dummy interface,
+# lroot0, as the only tcp network.  Its address is the one the targets
+# were formatted with (the lustre:mgsnode property of ost0), so the NIDs
+# in the configuration logs are local, whether the filesystem was created
+# by a stock mkfs.lustre or has been served over 0@lo so far.  --ip
+# overrides it.
+#
+# --no-mgs leaves the mgs_mdt target's embedded MGS dormant so the targets
+# register with an MGS already running on this node.
+#
+# Lustre tunables from /etc/setparams.conf (lctl set_param syntax) are
+# applied after every mount step; lines matching nothing by the end are
+# reported.
+#
+# Logs to /dev/kmsg when run from the initramfs (MOUNT_LUSTREROOT_FROM_INIT
+# set), else to stdout.
+
+SETPARAMS=/etc/setparams.conf
+NETDEV=lroot0
+FALLBACK_IP=10.255.255.1
+
+function log() {
+    if [[ -n $MOUNT_LUSTREROOT_FROM_INIT ]]; then
+	printf '<%d>mount.lustreroot: %s\n' "$1" "${*:2}" >/dev/kmsg
+    else
+	printf 'mount.lustreroot: %s\n' "${*:2}"
+    fi
+}
+function info() { log 6 "$@"; }
+function err()  { log 3 "$@"; }
+
+# run <command>... - run a command, logging its output if it fails
+function run() {
+    local out
+
+    out=$("$@" 2>&1) && return 0
+    err "$*: ${out//$'\n'/; }"
+    return 1
+}
+
+# setparams_apply [final] - write every <param>=<value> in $SETPARAMS whose
+# parameter file exists.  '.' separates path components, as in lctl.
+function setparams_apply() {
+    local final=${1:-false} param value path hit
+
+    [[ -r $SETPARAMS ]] || return 0
+    while read -r param _; do
+	[[ -n $param && $param != \#* ]] || continue
+	value=${param#*=} param=${param%%=*}
+	hit=false
+	# Unquoted on purpose: the pattern globs here.
+	for path in /sys/fs/lustre/${param//./\/} /proc/fs/lustre/${param//./\/}; do
+	    [[ -e $path ]] || continue
+	    hit=true
+	    if printf '%s' "$value" > "$path"; then
+		info "set_param $param=$value ($path)"
+	    else
+		err "write $value to $path failed"
+	    fi
+	done
+	if $final && ! $hit; then
+	    err "$SETPARAMS: $param=$value matched no parameter file"
+	fi
+    done < "$SETPARAMS"
+    return 0
+}
+
+# setup_lnet <ip> - put LNet's only tcp network on a dummy interface
+function setup_lnet() {
+    if [[ ! -e /sys/class/net/$NETDEV ]]; then
+	run ip link add "$NETDEV" type dummy || return 1
+	run ip addr add "$1/32" dev "$NETDEV" || return 1
+    fi
+    run ip link set "$NETDEV" up || return 1
+
+    if [[ -e /sys/module/lnet ]]; then
+	# Already loaded, e.g. on a second filesystem: add the network
+	# unless LNet has it.
+	[[ -e /sys/module/ksocklnd ]] ||
+	    run lnetctl net add --net tcp --if "$NETDEV" || return 1
+    else
+	run modprobe lnet "networks=tcp($NETDEV)" || return 1
+    fi
+    run modprobe -a ksocklnd lustre osd_zfs || return 1
+    info "LNet on $1@tcp ($NETDEV)"
+}
+
+# lustre_mount <type> <device> <mntpt> <options> - mount with -i, so the
+# svname=/device= options mount.lustre would derive are passed explicitly
+# and the initramfs needs no mount.lustre.
+function lustre_mount() {
+    local out
+
+    mkdir -p "$3"
+    info "mount -t $1 -o $4 $2 $3"
+    out=$(mount -i --no-canonicalize -t "$1" -o "$4" "$2" "$3" 2>&1) && return 0
+    err "mount $2 on $3 failed: ${out//$'\n'/; }"
+    return 1
+}
+
+# mount_target <dataset> <svname> <mgs|mgsnode=...> - one server target
+function mount_target() {
+    lustre_mount lustre_tgt "$1" "/mnt/$2" \
+	"svname=$2,$3,update,osd=osd-zfs,device=$1" || return 1
+    setparams_apply
+}
+
+mgs=mgs
+ip=
+while [[ $1 == -* ]]; do
+    case $1 in
+	--no-mgs) mgs=mgsnode=0@lo ;;
+	--ip) ip=$2; shift ;;
+	*) err "unknown option: $1"; exit 1 ;;
+    esac
+    shift
+done
+[[ $# -eq 3 ]] ||
+    { err "usage: mount.lustreroot [--no-mgs] [--ip <addr>] <fsname> <pool> <path>"; exit 1; }
+fsname=$1 pool=$2 path=$3
+
+if [[ -z $ip ]]; then
+    ip=$(zfs get -H -o value lustre:mgsnode "$pool/$fsname-ost0" 2>/dev/null)
+    # First NID only, and only if it is an IPv4 tcp one.
+    ip=${ip%%[,:]*}
+    [[ $ip == *.*.*.*@tcp ]] && ip=${ip%@tcp} || ip=$FALLBACK_IP
+fi
+
+info "mounting lustre fsname=$fsname pool=$pool path=$path ($mgs)"
+
+setup_lnet "$ip" || exit 1
+
+# The MGS/MDT first: the OSTs register with it.
+mount_target "$pool/$fsname-mgs_mdt" "$fsname-MDT0000" "$mgs" &&
+mount_target "$pool/$fsname-ost0" "$fsname-OST0000" mgsnode=0@lo &&
+mount_target "$pool/$fsname-ost1" "$fsname-OST0001" mgsnode=0@lo &&
+lustre_mount lustre "0@lo:/$fsname" "$path" "user_xattr,device=0@lo:/$fsname" || exit 1
+
+setparams_apply true
+info "lustre $fsname mounted on $path"

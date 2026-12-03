@@ -1,0 +1,36 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# initramfs-tools hook: add what scripts/lustre (boot=lustre) needs to
+# bring up a local ZFS-backed Lustre filesystem as the root.
+
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case $1 in
+    prereqs) prereqs; exit 0 ;;
+esac
+
+. /usr/share/initramfs-tools/hook-functions
+
+# mount.lustreroot is a bash script.  It mounts <nid>:/<fsname>, which the
+# busybox mount takes for NFS, and creates a dummy interface, which the
+# busybox ip cannot.  The busybox hook replaces /usr/bin/mount with its
+# own, so the real ones go to /usr/local/bin; scripts/lustre puts that
+# first in PATH.
+copy_exec /usr/bin/bash
+copy_exec /usr/bin/mount /usr/local/bin/mount
+copy_exec /usr/sbin/ip /usr/local/bin/ip
+copy_exec /usr/sbin/zpool
+copy_exec /usr/sbin/zfs
+copy_exec /usr/sbin/lctl
+copy_exec /usr/sbin/lnetctl
+copy_exec /usr/sbin/mount.lustreroot
+
+copy_file config /etc/setparams.conf
+[ -e /etc/hostid ] && copy_file config /etc/hostid
+
+# Mounting a server target loads mgs, mdt, ofd and the rest on demand, so
+# take the whole Lustre tree, not only the dependencies of lustre.ko.
+copy_modules_dir ubuntu/dkms/zfs
+copy_modules_dir ubuntu/dkms/lustre
+manual_add_modules zfs lustre osd_zfs ksocklnd dummy

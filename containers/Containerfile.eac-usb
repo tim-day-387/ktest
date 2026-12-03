@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Root filesystem of the Easy Anti-Cheat (EAC Linux v2) boot USB that
+# tools/mk-eac-usb.sh writes: a stock Ubuntu install where everything in
+# the boot chain is built and signed by Canonical.
+#
+#   shim (Microsoft UEFI CA) -> GRUB and kernel (Canonical Master CA)
+#     -> zfs, lustre, nvidia modules (Canonical module key built into
+#        the kernel)
+#
+# Nothing here may be built locally or signed with a local key: no DKMS,
+# no MOK, no UKI.  The initramfs is the one local artifact; it is measured
+# but not signature-checked, so it can carry the Lustre root mount.
+#
+# The Lustre modules exist only for the 7.3 HWE-edge kernel, which is
+# still in resolute-proposed, so that pocket is enabled for the kernel
+# packages alone.
+
+ARG BASE=docker.io/library/ubuntu:26.04
+FROM ${BASE}
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    DEBCONF_NONINTERACTIVE_SEEN=true \
+    LC_ALL=C \
+    LANG=C
+
+# Kernel flavour suffix of the metapackages, and extra packages to add,
+# e.g. linux-modules-nvidia-595-generic-hwe-26.04-edge.
+ARG KERNEL=generic-hwe-26.04-edge
+ARG EXTRA_PACKAGES=""
+
+RUN rm -f /etc/dpkg/dpkg.cfg.d/excludes \
+ && printf '%s\n' \
+        'Types: deb' \
+        'URIs: http://archive.ubuntu.com/ubuntu' \
+        'Suites: resolute-proposed' \
+        'Components: main restricted universe' \
+        'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' \
+        > /etc/apt/sources.list.d/proposed.sources \
+ && printf '%s\n' \
+        'Package: *' \
+        'Pin: release a=resolute-proposed' \
+        'Pin-Priority: 100' \
+        '' \
+        'Package: linux-*-hwe-26.04-edge linux-*-7.3 linux-*-7.3.*' \
+        'Pin: release a=resolute-proposed' \
+        'Pin-Priority: 500' \
+        > /etc/apt/preferences.d/eac-proposed
+
+RUN apt-get update && apt-get install -y \
+        ubuntu-minimal ubuntu-standard systemd-sysv dbus udev kmod zstd \
+        initramfs-tools busybox-initramfs \
+        linux-image-${KERNEL} linux-modules-zfs-${KERNEL} \
+        linux-modules-lustre-${KERNEL} linux-firmware \
+        shim-signed grub-efi-amd64 grub-efi-amd64-signed \
+        zfsutils-linux network-manager openssh-server sudo \
+        mokutil efibootmgr tpm2-tools pciutils less \
+        ${EXTRA_PACKAGES} \
+ && apt-get install -y --no-install-recommends \
+        lustre-client-utils lustre-server-utils \
+ && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*.deb
+
+# The Lustre root mount: the stock-Lustre version of init/mount.lustreroot,
+# with the module parameters and tunables the ktest initramfs uses.
+COPY eac/mount.lustreroot /usr/sbin/mount.lustreroot
+COPY conf/modparams.conf /etc/modprobe.d/ktest.conf
+COPY conf/setparams.conf /etc/setparams.conf
+COPY eac/initramfs-hook /etc/initramfs-tools/hooks/lustreroot
+COPY eac/initramfs-lustre /etc/initramfs-tools/scripts/lustre
+COPY eac/grub-lustreroot /etc/grub.d/09_lustreroot
+COPY eac/grub-eac.cfg /etc/default/grub.d/50-eac.cfg
+COPY eac/eac-check /usr/local/sbin/eac-check
+RUN chmod +x /usr/sbin/mount.lustreroot /etc/initramfs-tools/hooks/lustreroot \
+        /etc/grub.d/09_lustreroot /usr/local/sbin/eac-check
+
+# Without a netplan renderer NetworkManager leaves every wired interface
+# unmanaged.
+RUN printf '%s\n' 'network:' '  version: 2' '  renderer: NetworkManager' \
+        > /etc/netplan/01-network-manager-all.yaml \
+ && chmod 600 /etc/netplan/01-network-manager-all.yaml
+
+RUN install -m 0644 /etc/skel/.bashrc  /root/.bashrc \
+ && install -m 0644 /etc/skel/.profile /root/.profile

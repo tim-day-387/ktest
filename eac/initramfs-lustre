@@ -1,0 +1,100 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# initramfs-tools boot script for boot=lustre: mount a local ZFS-backed
+# Lustre filesystem as the root.  /init sources this file and calls
+# mountroot(), then switches to ${rootmnt} itself.
+#
+#   lustreroot=<pool>[,fsname=<name>]  pool holding <pool>/<fsname>-mgs_mdt,
+#                                      -ost0 and -ost1 (see mount.lustreroot)
+#   ktestusb=<device>                  this USB's root; its /lib/modules and
+#                                      /lib/firmware are bound into the
+#                                      Lustre root, which has neither for
+#                                      this kernel
+#
+# mount.lustreroot loads Lustre and gives LNet a dummy interface to run
+# on, so no network is needed.
+#
+# No kexec and no local kernel: the running kernel and every module are
+# Canonical's, which is what Easy Anti-Cheat checks.
+
+lustre_fail()
+{
+	panic "lustre root: $*"
+}
+
+lustre_bind_usb()
+{
+	local dev base dir
+
+	[ -n "$1" ] || return 0
+	dev=$(resolve_device "$1")
+	local_device_setup "$dev" "USB root" || return 1
+
+	mkdir -p /run/ktest-usb
+	mount -o ro "$DEV" /run/ktest-usb || return 1
+
+	# On a merged-/usr root /lib is a symlink; follow it by hand, since
+	# an absolute link would resolve inside the initramfs.
+	base=${rootmnt}/lib
+	[ -L "$base" ] && base=${rootmnt}/usr/lib
+	for dir in modules firmware; do
+		mkdir -p "$base/$dir"
+		mount --bind "/run/ktest-usb/usr/lib/$dir" "$base/$dir" ||
+			return 1
+	done
+}
+
+mountroot()
+{
+	local spec= usb= arg part pool fsname=lustre i
+
+	for arg in $(cat /proc/cmdline); do
+		case $arg in
+		lustreroot=*) spec=${arg#lustreroot=} ;;
+		ktestusb=*) usb=${arg#ktestusb=} ;;
+		esac
+	done
+
+	pool=${spec%%,*}
+	for part in $(echo "$spec" | tr , ' '); do
+		case $part in
+		fsname=*) fsname=${part#fsname=} ;;
+		esac
+	done
+	[ -n "$pool" ] && [ -n "$fsname" ] ||
+		lustre_fail "need lustreroot=<pool>[,fsname=<name>]"
+
+	wait_for_udev 10
+	modprobe zfs || lustre_fail "cannot load zfs"
+
+	# -N: don't mount datasets.  -f: the pool was not exported by its
+	# last user.  Retry while the disk shows up.
+	i=0
+	until zpool list "$pool" >/dev/null 2>&1 ||
+	      zpool import -N -f "$pool"; do
+		i=$((i + 1))
+		[ $i -lt 30 ] || lustre_fail "cannot import pool $pool"
+		sleep 1
+	done
+
+	# The server targets mount under /mnt.  Point that into /run, which
+	# /init moves to the new root, so they stay reachable after the
+	# switch and can be unmounted at shutdown.
+	mkdir -p /run/lustre-targets
+	rm -rf /mnt
+	ln -s /run/lustre-targets /mnt
+
+	# /usr/local/bin has the util-linux mount and iproute2 ip.
+	MOUNT_LUSTREROOT_FROM_INIT=1 PATH=/usr/local/bin:$PATH \
+		mount.lustreroot "$fsname" "$pool" "${rootmnt}" ||
+		lustre_fail "mount.lustreroot $fsname $pool failed, see dmesg"
+
+	lustre_bind_usb "$usb" ||
+		echo "lustre root: no modules or firmware from $usb"
+
+	# Modules loaded after the switch get the same parameters, and a
+	# later mount.lustreroot run the same tunables.
+	mkdir -p "${rootmnt}/etc/modprobe.d"
+	cp /etc/modprobe.d/ktest.conf "${rootmnt}/etc/modprobe.d/ktest.conf"
+	cp /etc/setparams.conf "${rootmnt}/etc/setparams.conf"
+}
