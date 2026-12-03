@@ -1,6 +1,58 @@
 # SPDX-License-Identifier: GPL-2.0-only
 
 ARG ROOT_BASE=localhost/ktest-root-base:latest
+
+# Podman built against container-libs with the Lustre enablement patches
+# that are not upstream yet, see Documentation/custom-podman.md.  The distro
+# podman 4.9 refuses rootless overlay on a network filesystem, and this
+# image's root is Lustre.
+#
+# CONTAINER_LIBS_PRS are containers/container-libs pull requests merged onto
+# CONTAINER_LIBS_REF; drop one from the list once it has landed:
+#   1023  storage/overlay: allow native overlay on Lustre in user namespaces
+# (1022, userxattr when probing idmapped lowers, is in main.)
+#
+# Both refs default to main, so a rebuild picks up the latest of each; pin
+# them to a tag or commit if main stops building.
+FROM ${ROOT_BASE} AS podman-build
+
+ARG PODMAN_REF=main
+ARG CONTAINER_LIBS_REF=main
+ARG CONTAINER_LIBS_PRS="1023"
+
+# libsystemd-dev matters: without it podman silently builds without the
+# systemd tag (no journald logging, no units installed).
+RUN apt-get update && apt-get install -y \
+        libgpgme-dev libseccomp-dev libsystemd-dev \
+ && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+RUN git clone --filter=blob:none https://github.com/containers/container-libs \
+ && cd container-libs \
+ && git checkout -q "$CONTAINER_LIBS_REF" \
+ && for pr in $CONTAINER_LIBS_PRS; do \
+        git fetch -q origin "pull/$pr/head" \
+        && git -c user.name=ktest -c user.email=ktest@localhost \
+               merge -q --no-edit FETCH_HEAD \
+        || exit 1; \
+    done \
+ && git log --oneline -n 5
+
+# Podman builds from its vendor/ tree, so the patched libraries are wired in
+# with replace directives and vendored again.  GOTOOLCHAIN fetches the Go
+# release go.mod asks for; the distro's is too old.
+RUN git clone --depth 1 -b "$PODMAN_REF" https://github.com/containers/podman \
+ && cd podman \
+ && go mod edit \
+        -replace go.podman.io/storage=../container-libs/storage \
+        -replace go.podman.io/common=../container-libs/common \
+        -replace go.podman.io/image/v5=../container-libs/image \
+ && go mod tidy && go mod vendor \
+ && [ "$(./hack/systemd_tag.sh)" = systemd ] \
+ && make binaries \
+ && make DESTDIR=/out PREFIX=/usr/local \
+        install.bin install.systemd install.completions
+
 FROM ${ROOT_BASE}
 
 # Un-minimize the packages inherited from the ubuntu:24.04 container base.
@@ -16,6 +68,52 @@ RUN apt-get update \
         apt-get install --reinstall -y \
  && rm -f /etc/update-motd.d/60-unminimize \
  && rm -rf /var/lib/apt/lists/*
+
+# Tailscale's apt repository.
+RUN curl -fsSL https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg \
+        -o /usr/share/keyrings/tailscale-archive-keyring.gpg \
+ && curl -fsSL https://pkgs.tailscale.com/stable/ubuntu/noble.tailscale-keyring.list \
+        -o /etc/apt/sources.list.d/tailscale.list
+
+# What a laptop wants on top of the test tooling in the base image.
+RUN apt-get update && apt-get install -y \
+        net-tools dnsutils traceroute socat netcat-openbsd isc-dhcp-client \
+        vde2 ssh tailscale \
+        mesa-utils vulkan-tools libxcb-cursor0 \
+        grub-efi-amd64 efibootmgr rsyslog logrotate systemd-timesyncd \
+        vim-tiny whiptail brotli errno \
+ && rm -rf /var/lib/apt/lists/*
+
+# The patched podman goes in /usr/local, ahead of the distro one, which
+# stays installed for its dependencies (conmon, netavark, ...).  The units
+# in /usr/local/lib/systemd take precedence over the distro's, which
+# hardcode /usr/bin/podman.
+COPY --from=podman-build /out/ /
+
+# Podman 6 writes OCI runtime spec 1.3 configs, which Ubuntu 24.04's crun
+# 1.14 rejects ("unknown version specified"), and its passt is as old.
+# Install the latest static builds of both, and tell podman about crun: its
+# built-in search order tries /usr/bin first.
+RUN crun=$(curl -fsSLI -o /dev/null -w '%{url_effective}' \
+        https://github.com/containers/crun/releases/latest) \
+ && crun=${crun##*/} \
+ && curl -fsSL -o /usr/local/bin/crun \
+        "https://github.com/containers/crun/releases/download/$crun/crun-$crun-linux-amd64" \
+ && curl -fsSL -o /usr/local/bin/pasta \
+        https://passt.top/builds/latest/x86_64/pasta \
+ && chmod 0755 /usr/local/bin/crun /usr/local/bin/pasta \
+ && install -d /etc/containers/containers.conf.d \
+ && printf '[engine.runtimes]\ncrun = ["/usr/local/bin/crun", "/usr/bin/crun"]\n' \
+        > /etc/containers/containers.conf.d/50-crun.conf \
+ && /usr/local/bin/crun --version && /usr/local/bin/podman --version
+
+# jj: the latest static release.
+RUN jj=$(curl -fsSLI -o /dev/null -w '%{url_effective}' \
+        https://github.com/jj-vcs/jj/releases/latest) \
+ && jj=${jj##*/} \
+ && curl -fsSL "https://github.com/jj-vcs/jj/releases/download/$jj/jj-$jj-x86_64-unknown-linux-musl.tar.gz" \
+        | tar -xzf - -C /usr/local/bin ./jj \
+ && jj --version
 
 # Passwordless sudo for the sudo group
 RUN echo '%sudo ALL=(ALL:ALL) NOPASSWD:ALL' > /etc/sudoers.d/90-nopasswd \
@@ -39,6 +137,13 @@ RUN if existing=$(getent passwd ${DESKTOP_UID} | cut -d: -f1) && [ -n "$existing
 
 # Tim's bashrc for the interactive user.
 COPY --chown=${DESKTOP_UID}:${DESKTOP_UID} tools/timbashrc /home/${DESKTOP_USER}/.bashrc
+
+# Claude Code, from the native installer.  It installs per user, into
+# ~/.local, and updates itself from there.
+USER ${DESKTOP_USER}
+RUN curl -fsSL https://claude.ai/install.sh | bash \
+ && ~/.local/bin/claude --version
+USER root
 
 # No NVIDIA userland here.  The driver's kernel modules, GSP firmware and
 # userland (the GL/Vulkan vendor libraries, the X driver, nvidia-smi, the
