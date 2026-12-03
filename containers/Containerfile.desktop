@@ -55,7 +55,7 @@ RUN git clone --depth 1 -b "$PODMAN_REF" https://github.com/containers/podman \
 
 FROM ${ROOT_BASE}
 
-# Un-minimize the packages inherited from the ubuntu:24.04 container base.
+# Un-minimize the packages inherited from the ubuntu:26.04 container base.
 # Containerfile.root_image drops dpkg's doc-stripping excludes before
 # installing anything, so only the base image's own packages are missing
 # their man pages/docs; it records their names in base-packages.list.
@@ -70,18 +70,54 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 # Tailscale's apt repository.
-RUN curl -fsSL https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg \
+RUN curl -fsSL https://pkgs.tailscale.com/stable/ubuntu/resolute.noarmor.gpg \
         -o /usr/share/keyrings/tailscale-archive-keyring.gpg \
- && curl -fsSL https://pkgs.tailscale.com/stable/ubuntu/noble.tailscale-keyring.list \
+ && curl -fsSL https://pkgs.tailscale.com/stable/ubuntu/resolute.tailscale-keyring.list \
         -o /etc/apt/sources.list.d/tailscale.list
 
 # What a laptop wants on top of the test tooling in the base image.
 RUN apt-get update && apt-get install -y \
-        net-tools dnsutils traceroute socat netcat-openbsd isc-dhcp-client \
+        net-tools bind9-dnsutils traceroute socat netcat-openbsd isc-dhcp-client \
         vde2 ssh tailscale \
         mesa-utils vulkan-tools libxcb-cursor0 \
         grub-efi-amd64 efibootmgr rsyslog logrotate systemd-timesyncd \
         vim-tiny whiptail brotli errno \
+ && rm -rf /var/lib/apt/lists/*
+
+# This root also boots from the Easy Anti-Cheat USB (tools/mk-eac-usb.sh),
+# under Canonical's kernel with Canonical's zfs, lustre and nvidia modules.
+# The USB brings the kernel, its modules and the firmware; the userland
+# that talks to those modules has to be here:
+#   - the Lustre utilities of the Ubuntu archive, the release the modules
+#     are built from (zfsutils-linux is in the base image)
+#   - what eac-check runs, and eac-check itself, which the USB installs
+#     only in its own root
+ARG NVIDIA_SERIES=595
+RUN apt-get update && apt-get install -y \
+        mokutil tpm2-tools \
+ && apt-get install -y --no-install-recommends \
+        lustre-client-utils lustre-server-utils \
+ && rm -rf /var/lib/apt/lists/*
+COPY --chmod=0755 eac/eac-check /usr/local/sbin/eac-check
+
+#   - the NVIDIA userland of the driver series whose signed modules the
+#     USB installs (mk-eac-usb.sh -p linux-modules-nvidia-<series>-...).
+#     The pieces of nvidia-driver-<series> are named one by one: the
+#     metapackage depends on the DKMS source, and nothing may be built
+#     locally.  The 32-bit GL libraries are for Steam.
+# The modules accept only the userland of their exact release, so the USB
+# and this image have to be upgraded together.
+RUN dpkg --add-architecture i386 \
+ && apt-get update && apt-get install -y --no-install-recommends \
+        nvidia-kernel-common-${NVIDIA_SERIES} \
+        nvidia-utils-${NVIDIA_SERIES} nvidia-compute-utils-${NVIDIA_SERIES} \
+        xserver-xorg-video-nvidia-${NVIDIA_SERIES} \
+        libnvidia-gl-${NVIDIA_SERIES} libnvidia-compute-${NVIDIA_SERIES} \
+        libnvidia-extra-${NVIDIA_SERIES} libnvidia-cfg1-${NVIDIA_SERIES} \
+        libnvidia-decode-${NVIDIA_SERIES} libnvidia-encode-${NVIDIA_SERIES} \
+        libnvidia-fbc1-${NVIDIA_SERIES} \
+        libnvidia-gl-${NVIDIA_SERIES}:i386 \
+        libnvidia-compute-${NVIDIA_SERIES}:i386 \
  && rm -rf /var/lib/apt/lists/*
 
 # The patched podman goes in /usr/local, ahead of the distro one, which
@@ -90,10 +126,11 @@ RUN apt-get update && apt-get install -y \
 # hardcode /usr/bin/podman.
 COPY --from=podman-build /out/ /
 
-# Podman 6 writes OCI runtime spec 1.3 configs, which Ubuntu 24.04's crun
-# 1.14 rejects ("unknown version specified"), and its passt is as old.
-# Install the latest static builds of both, and tell podman about crun: its
-# built-in search order tries /usr/bin first.
+# Podman main writes OCI runtime spec configs newer than an old crun
+# accepts ("unknown version specified"), and wants a matching passt.
+# Rather than depend on what the distro release has, install the latest
+# static builds of both, and tell podman about crun: its built-in search
+# order tries /usr/bin first.
 RUN crun=$(curl -fsSLI -o /dev/null -w '%{url_effective}' \
         https://github.com/containers/crun/releases/latest) \
  && crun=${crun##*/} \
@@ -126,7 +163,7 @@ RUN echo ktest-lustre > /etc/hostname
 ARG DESKTOP_USER=timothy
 ARG DESKTOP_UID=1000
 
-# Ubuntu 24.04's base image ships a default 'ubuntu' user at uid 1000; drop
+# Ubuntu's base image ships a default 'ubuntu' user at uid 1000; drop
 # whoever holds the target uid before creating our user.
 RUN if existing=$(getent passwd ${DESKTOP_UID} | cut -d: -f1) && [ -n "$existing" ]; then \
         userdel -r "$existing" 2>/dev/null || userdel "$existing"; \
@@ -145,16 +182,16 @@ RUN curl -fsSL https://claude.ai/install.sh | bash \
  && ~/.local/bin/claude --version
 USER root
 
-# No NVIDIA userland here.  The driver's kernel modules, GSP firmware and
+# The NVIDIA userland installed above is for the Easy Anti-Cheat USB only.
+# A ktest UKI brings its own: the driver's kernel modules, GSP firmware and
 # userland (the GL/Vulkan vendor libraries, the X driver, nvidia-smi, the
 # setuid nvidia-modprobe, ...) all travel in the UKI, pinned together by
 # META's NVIDIA-Driver: qlkbuild's build_nvidia bundles the squashfs from
 # tools/nvidia-userland-payload.sh into the initramfs and /init overlays
-# it onto this root at boot (overlay_nvidia_userland in init/init).  The
-# kernel modules accept only their exact release's userland, so shipping
-# them together is what lets any UKI boot any build of this image.  All the
-# image needs is the distro libglvnd, Vulkan loader and Xorg from
-# ubuntu-desktop-minimal for the vendor libraries to plug into.
+# it onto this root at boot (overlay_nvidia_userland in init/init), on top
+# of the packaged files.  The kernel modules accept only their exact
+# release's userland, so shipping them together is what lets any UKI boot
+# any build of this image.
 
 # Boot to the graphical target. Done as a direct symlink rather than
 # `systemctl set-default` so it works offline / cross-arch.

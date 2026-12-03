@@ -1,13 +1,17 @@
 # SPDX-License-Identifier: GPL-2.0-only
 
-ARG BASE=docker.io/library/ubuntu:24.04
+ARG BASE=docker.io/library/ubuntu:26.04
 FROM ${BASE}
 
-# Keep apt non-interactive and dpkg fast for this build
+# Keep apt non-interactive and dpkg fast for this build.  INITRD=No makes
+# the kernel packages' postinst hooks (dracut, kdump-tools) skip building an
+# initramfs, which fails in a container; the stub update-initramfs below
+# only covers initramfs-tools.
 ENV DEBIAN_FRONTEND=noninteractive \
     DEBCONF_NONINTERACTIVE_SEEN=true \
     LC_ALL=C \
-    LANG=C
+    LANG=C \
+    INITRD=No
 
 # Pre-install setup:
 #   - drop the minimized container image's dpkg excludes, so every package
@@ -37,13 +41,13 @@ RUN apt-get update && apt-get install -y \
 # Third-party apt repositories, added before the main package install, which
 # pulls clang-23/llvm-23/lld-23 and gh from them
 #   - apt.llvm.org        LLVM/Clang 23 from the versioned suite; the
-#                         unversioned llvm-toolchain-noble suite tracks trunk
+#                         unversioned llvm-toolchain-resolute suite tracks trunk
 #                         and drops clang-NN packages when trunk bumps
 #   - cli.github.com      gh (GitHub CLI)
 RUN install -d /etc/apt/keyrings \
  && curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
         -o /etc/apt/keyrings/apt.llvm.org.asc \
- && echo 'deb [signed-by=/etc/apt/keyrings/apt.llvm.org.asc] http://apt.llvm.org/noble/ llvm-toolchain-noble-23 main' \
+ && echo 'deb [signed-by=/etc/apt/keyrings/apt.llvm.org.asc] http://apt.llvm.org/resolute/ llvm-toolchain-resolute-23 main' \
         > /etc/apt/sources.list.d/llvm.list \
  && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
         -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
@@ -71,17 +75,15 @@ RUN apt-get update && apt-get install -y \
         nfs-kernel-server nfs-common ocfs2-tools openafs-dbserver openafs-fileserver \
         nbd-client nbd-server multipath-tools sg3-utils srptools bc attr gawk acl \
         jq smbclient minicom libunwind-dev qemu-system-x86 qemu-utils \
-        ubuntu-desktop-minimal podman podman-compose python3-podman python3-fusepy fuse-overlayfs \
+        ubuntu-desktop-minimal podman podman-compose python3-podman fuse-overlayfs \
         emacs keepassxc evolution tlp powertop firefox snapd gh \
         linux-image-generic linux-tools-generic systemd systemd-sysv dbus udev \
         systemd-resolved ca-certificates curl gnupg kmod less psmisc openssh-server \
         pciutils rsync git iputils-ping zfsutils-linux libyaml-0-2 \
  && rm -rf /var/lib/apt/lists/*
 
-# Rust toolchain via rustup (as in Containerfile.ktest.u26). Ubuntu 24.04's apt
-# cargo is 1.75, too old to parse the version 4 Cargo.lock that bcachefs-tools
-# now ships ("lock file version 4 requires -Znext-lockfile-bump"); rustup gives
-# us current stable.
+# Rust toolchain via rustup (as in Containerfile.ktest.u26) rather than apt,
+# so the image has current stable whatever the distro release ships.
 #
 # The toolchain lives under /opt so it survives testrunner remapping
 # /root/.cargo -> $HOME/.cargo, and we symlink the *real* toolchain binaries
@@ -93,22 +95,10 @@ RUN export RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo \
  && ln -sf /opt/rustup/toolchains/*/bin/* /usr/local/bin/ \
  && chmod -R a+rwX /opt/rustup /opt/cargo
 
-# Lustre client utils + dev/iokit/tests, pulled from the Lustre mirror. The
-# root filesystem is Lustre, so every image built on this base needs them.
-ARG LUSTRE_MIRROR=https://lustre.software/mirror/latest-feature-release/latest-feature-release/ubuntu2404/client
-RUN for pkg in lustre-client-utils lustre-dev lustre-iokit lustre-tests; do \
-        deb=$(curl -fsSL "$LUSTRE_MIRROR/Packages" \
-                | awk -v p="$pkg" '$1 == "Filename:" && index($2, p) {print $2; exit}'); \
-        [ -n "$deb" ] || { echo "$pkg not found in mirror Packages"; exit 1; }; \
-        curl -fsSL -o "/tmp/$pkg.deb" "$LUSTRE_MIRROR/$deb" || exit 1; \
-    done \
- && apt-get update \
- && apt-get install -y --no-install-recommends \
-        /tmp/lustre-client-utils.deb /tmp/lustre-dev.deb \
-        /tmp/lustre-iokit.deb /tmp/lustre-tests.deb \
- && rm -f /tmp/lustre-client-utils.deb /tmp/lustre-dev.deb \
-        /tmp/lustre-iokit.deb /tmp/lustre-tests.deb \
- && rm -rf /var/lib/apt/lists/*
+# No Lustre userland here.  The root filesystem is Lustre, so every image
+# built on this base needs one, but not the same one: the test VM wants the
+# test suite (Containerfile.ktest), the desktop the utilities that match
+# Canonical's modules (Containerfile.desktop).  The two sets conflict.
 
 # A root shell from skel, and the root XDG runtime dir that systemd's user
 # machinery expects.  /etc/resolv.conf is NOT set up here: podman bind-mounts

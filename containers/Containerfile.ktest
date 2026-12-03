@@ -3,6 +3,24 @@
 ARG ROOT_BASE=localhost/ktest-root-base:latest
 FROM ${ROOT_BASE}
 
+# Lustre client utils + dev/iokit/tests, pulled from the Lustre mirror: the
+# test suite is not in the Ubuntu archive.  The mirror has no 26.04 build;
+# the 24.04 packages install on it.
+ARG LUSTRE_MIRROR=https://lustre.software/mirror/latest-feature-release/latest-feature-release/ubuntu2404/client
+RUN for pkg in lustre-client-utils lustre-dev lustre-iokit lustre-tests; do \
+        deb=$(curl -fsSL "$LUSTRE_MIRROR/Packages" \
+                | awk -v p="$pkg" '$1 == "Filename:" && index($2, p) {print $2; exit}'); \
+        [ -n "$deb" ] || { echo "$pkg not found in mirror Packages"; exit 1; }; \
+        curl -fsSL -o "/tmp/$pkg.deb" "$LUSTRE_MIRROR/$deb" || exit 1; \
+    done \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends \
+        /tmp/lustre-client-utils.deb /tmp/lustre-dev.deb \
+        /tmp/lustre-iokit.deb /tmp/lustre-tests.deb \
+ && rm -f /tmp/lustre-client-utils.deb /tmp/lustre-dev.deb \
+        /tmp/lustre-iokit.deb /tmp/lustre-tests.deb \
+ && rm -rf /var/lib/apt/lists/*
+
 # Static system config baked into the image.
 RUN install -d /etc/network /etc/udev/rules.d /var/log/core \
  && chmod 1777 /var/log/core
