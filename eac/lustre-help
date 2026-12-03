@@ -1,0 +1,70 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# lustre-help - how to mount or boot the Lustre root from the Easy
+# Anti-Cheat USB (tools/mk-eac-usb.sh).  Names come from
+# /etc/default/lustreroot, the file the GRUB entry is generated from.
+
+LUSTREROOT=
+[[ -r /etc/default/lustreroot ]] && . /etc/default/lustreroot
+pool=${LUSTREROOT%%,*}
+fsname=lustre
+[[ $LUSTREROOT == *fsname=* ]] && fsname=${LUSTREROOT##*fsname=} fsname=${fsname%%,*}
+pool=${pool:-<pool>}
+nvidia=$(cat /etc/nvidia-modules-version 2>/dev/null)
+
+cat <<END
+EAC boot USB - Lustre root cheat sheet           (show again: lustre-help)
+==========================================================================
+This is the USB's own Ubuntu: Canonical's signed kernel, zfs and lustre
+modules.  Lustre root: pool "$pool", filesystem "$fsname".
+kexec is disabled (an EAC requirement): getting into the Lustre root
+always means a reboot through GRUB.
+
+BOOT the Lustre root
+  On the next boot only:
+      sudo grub-reboot 0 && sudo reboot
+  Or reboot and pick the first GRUB entry by hand:
+      "Lustre root ($LUSTREROOT), Linux ..."
+  Change the default entry (0 = Lustre root, 1 = this USB):
+      sudoedit /etc/default/grub.d/60-default.cfg && sudo update-grub
+
+MOUNT the Lustre root here (to look around or fix things)
+      sudo zpool import -N -f $pool
+      sudo mount.lustreroot $fsname $pool /lustre
+      ls /lustre                      # sudo chroot /lustre  to work in it
+  Check:   sudo lctl dl ; findmnt -t lustre,lustre_tgt
+  Failed?  sudo dmesg | tail -50
+
+UNMOUNT it again (always, before booting the Lustre root)
+      sudo umount /lustre
+      sudo umount /mnt/$fsname-OST0001 /mnt/$fsname-OST0000
+      sudo umount /mnt/$fsname-MDT0000
+      sudo zpool export $pool
+
+BOOT A DIFFERENT filesystem of the pool
+      sudo zpool import -N -f $pool && zfs list    # <fsname>-mgs_mdt, ...
+      sudoedit /etc/default/lustreroot   # LUSTREROOT="$pool,fsname=<name>"
+      sudo update-grub
+
+EAC
+      sudo eac-check       # compare this boot with the EAC requirements
+  Firmware setup: Secure Boot on with the factory keys (no MOK), TPM 2.0
+  and the IOMMU on.  Run it in the Lustre root too: the games run there.
+END
+
+if [[ -n $nvidia ]]; then
+    cat <<END
+
+NVIDIA
+  The signed modules on this USB are driver $nvidia.  They accept only
+  the userland of that exact release, which has to be in the Lustre root
+  (containers/Containerfile.desktop installs it); eac-check compares them.
+END
+fi
+
+cat <<END
+
+NETWORK
+      nmtui                # or: nmcli device wifi connect <ssid> --ask
+END

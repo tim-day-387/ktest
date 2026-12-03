@@ -14,7 +14,9 @@
 # GRUB offers two entries:
 #   Lustre root   boot=lustre: import the pool, mount the Lustre targets
 #                 and client (mount.lustreroot), switch to it.  Default.
-#   Ubuntu        the USB's own root, for updates and as a fallback.
+#   Ubuntu        the USB's own root, for updates and as a fallback.  A
+#                 console only; -b usb makes it the default.  lustre-help
+#                 there shows how to mount or boot the Lustre root.
 
 set -euo pipefail
 
@@ -34,10 +36,15 @@ Canonical-signed kernel, ZFS and Lustre modules onto it.
 Options:
   -l POOL[,fsname=NAME]  Lustre root to boot (default rootfs,fsname=dd961847)
   -c "ARGS"              extra kernel options for the Lustre root entry
-  -p "PACKAGES"          extra packages, e.g. the signed NVIDIA modules:
-                         linux-modules-nvidia-595-generic-hwe-26.04-edge
+  -b lustre|usb          default GRUB entry: the Lustre root (default) or
+                         the USB's own Ubuntu, a console
+  -n SERIES              install Canonical's signed NVIDIA modules of a
+                         driver series, e.g. 595, with their firmware
+  -p "PACKAGES"          extra packages
   -u USER                create a sudo user (asks for the password);
                          otherwise asks for a root password
+  -a                     log USER in on the first console without a
+                         password, and let sudo run without one (needs -u)
   -y                     don't ask for confirmation or passwords (leaves
                          every account locked)
   -h                     show this help
@@ -47,15 +54,21 @@ EOF
 lustreroot=rootfs,fsname=dd961847
 lustre_cmdline=
 extra_packages=
+nvidia_series=
+default_entry=lustre
 user=
+autologin=false
 yes=false
 
-while getopts "l:c:p:u:yh" arg; do
+while getopts "l:c:b:n:p:u:ayh" arg; do
     case $arg in
 	l) lustreroot=$OPTARG ;;
 	c) lustre_cmdline=$OPTARG ;;
+	b) default_entry=$OPTARG ;;
+	n) nvidia_series=$OPTARG ;;
 	p) extra_packages=$OPTARG ;;
 	u) user=$OPTARG ;;
+	a) autologin=true ;;
 	y) yes=true ;;
 	h) usage; exit 0 ;;
 	*) usage >&2; exit 1 ;;
@@ -67,6 +80,13 @@ shift $((OPTIND - 1))
 dev=$1
 
 die() { echo "$0: $*" >&2; exit 1; }
+
+case $default_entry in
+    lustre) grub_default=0 ;;
+    usb) grub_default=1 ;;
+    *) die "-b takes lustre or usb, not '$default_entry'" ;;
+esac
+! $autologin || [[ -n $user ]] || die "-a needs a user (-u)"
 
 [[ $(id -u) -eq 0 ]] || die "must be root - re-run under sudo"
 [[ -b $dev ]] || die "not a block device: $dev"
@@ -98,6 +118,7 @@ echo "Building container image ($IMAGE_TAG)..."
 # --network=host: the build only needs to reach the Ubuntu archive, and
 # root podman's own network setup is not always usable.
 podman build --network=host \
+    --build-arg "NVIDIA_SERIES=$nvidia_series" \
     --build-arg "EXTRA_PACKAGES=$extra_packages" \
     -f "$CONTAINERFILE" -t "$IMAGE_TAG" "$ktest_dir"
 
@@ -155,6 +176,14 @@ LUSTREROOT="$lustreroot"
 LUSTREROOT_CMDLINE="$lustre_cmdline"
 EOF
 
+# 09_lustreroot sorts first, so the Lustre root is entry 0 and the USB's
+# own Ubuntu entry 1.
+cat > "$root/etc/default/grub.d/60-default.cfg" <<EOF
+# Default GRUB entry: 0 is the Lustre root, 1 this USB's own Ubuntu.
+# Run update-grub after a change.
+GRUB_DEFAULT=$grub_default
+EOF
+
 for fs in proc sys dev dev/pts; do
     mount --bind "/$fs" "$root/$fs"
 done
@@ -162,7 +191,20 @@ in_root() { chroot "$root" /usr/bin/env -i PATH=/usr/sbin:/usr/bin "$@"; }
 
 if [[ -n $user ]]; then
     in_root useradd -m -s /bin/bash -G sudo "$user"
-    $yes || in_root passwd "$user"
+    if $autologin; then
+	# The password can stay locked: nothing asks for it.  That also
+	# keeps the account closed to ssh.
+	mkdir -p "$root/etc/systemd/system/getty@tty1.service.d"
+	cat > "$root/etc/systemd/system/getty@tty1.service.d/autologin.conf" <<EOF
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty -o '-p -f -- \\\\u' --noclear --autologin $user - \$TERM
+EOF
+	echo "$user ALL=(ALL) NOPASSWD: ALL" > "$root/etc/sudoers.d/$user"
+	chmod 0440 "$root/etc/sudoers.d/$user"
+    else
+	$yes || in_root passwd "$user"
+    fi
 elif ! $yes; then
     echo "Set the root password:"
     in_root passwd root
@@ -188,6 +230,8 @@ EOF
 in_root update-initramfs -c -k all
 in_root update-grub
 
+nvidia_version=$(cat "$root/etc/nvidia-modules-version" 2>/dev/null || true)
+
 umount --recursive "$root"
 sync
 
@@ -200,7 +244,17 @@ Before booting it, in the firmware setup:
     or MOKs)
   - enable the TPM 2.0 and the IOMMU (AMD-Vi / VT-d)
 
-The default GRUB entry mounts the Lustre root "$lustreroot"; the second
-boots the USB's own Ubuntu.  Run \`sudo eac-check\` in either to compare
-the system with the EAC requirements.
+The first GRUB entry mounts the Lustre root "$lustreroot"; the second
+boots the USB's own Ubuntu, where \`lustre-help\` shows how to mount or
+boot the Lustre root.  The default is the $default_entry entry.  Run
+\`sudo eac-check\` in either to compare the system with the EAC
+requirements.
 EOF
+
+if [[ -n $nvidia_version ]]; then
+    cat <<EOF
+
+The NVIDIA modules are driver $nvidia_version.  The Lustre root needs the
+userland of exactly that release (containers/Containerfile.desktop).
+EOF
+fi

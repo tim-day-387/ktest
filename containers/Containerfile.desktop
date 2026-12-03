@@ -101,14 +101,21 @@ RUN apt-get update && apt-get install -y \
 COPY --chmod=0755 eac/eac-check /usr/local/sbin/eac-check
 
 #   - the NVIDIA userland of the driver series whose signed modules the
-#     USB installs (mk-eac-usb.sh -p linux-modules-nvidia-<series>-...).
-#     The pieces of nvidia-driver-<series> are named one by one: the
-#     metapackage depends on the DKMS source, and nothing may be built
-#     locally.  The 32-bit GL libraries are for Steam.
-# The modules accept only the userland of their exact release, so the USB
-# and this image have to be upgraded together.
+#     USB installs (mk-eac-usb.sh -n <series>).  The pieces of
+#     nvidia-driver-<series> are named one by one: the metapackage
+#     depends on the DKMS source, and nothing may be built locally.  The
+#     32-bit GL libraries are for Steam.
+# The modules accept only the userland of their exact release, and the
+# archive's newest userland can be ahead of them, so
+# nvidia-userland-install looks up the release of the modules for
+# EAC_KERNEL, fetches it from Launchpad if the archive has moved on, and
+# pins it.  NVIDIA_VERSION names a release (a package version) instead.
+ARG EAC_KERNEL=generic-hwe-26.04-edge
+ARG NVIDIA_VERSION=""
+COPY --chmod=0755 eac/nvidia-userland-install /usr/local/sbin/nvidia-userland-install
 RUN dpkg --add-architecture i386 \
- && apt-get update && apt-get install -y --no-install-recommends \
+ && NVIDIA_VERSION=${NVIDIA_VERSION} nvidia-userland-install \
+        ${NVIDIA_SERIES} ${EAC_KERNEL} \
         nvidia-kernel-common-${NVIDIA_SERIES} \
         nvidia-utils-${NVIDIA_SERIES} nvidia-compute-utils-${NVIDIA_SERIES} \
         xserver-xorg-video-nvidia-${NVIDIA_SERIES} \

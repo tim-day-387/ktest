@@ -1,0 +1,113 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# nvidia-userland-install <series> <kernel-flavour> <package>...
+#
+# Install the NVIDIA userland packages at the exact driver release that
+# Canonical's signed modules for the Easy Anti-Cheat USB are built from
+# (linux-modules-nvidia-<series>-<kernel-flavour>).  The modules accept no
+# other release, and the two drift apart: the archive keeps only the
+# newest userland, while the modules of a kernel still in -proposed can
+# be one release behind.  7.3.0-10 has 595.99.02 modules, the archive a
+# 595.112.07 userland.
+#
+# The release is read from the Provides of the modules metapackage, with
+# -proposed enabled for the lookup only.  NVIDIA_VERSION=<deb version>
+# overrides it.  If the archive no longer has that release, the packages
+# are fetched from Launchpad, which keeps superseded builds, into a local
+# apt repository.  A pin holds the release against later upgrades.
+#
+# For container builds (containers/Containerfile.desktop): it changes the
+# apt configuration of the system it runs in.
+
+set -euo pipefail
+
+[[ $# -ge 3 ]] || { echo "usage: $0 <series> <kernel-flavour> <package>..." >&2; exit 1; }
+series=$1 kernel=$2
+shift 2
+
+LAUNCHPAD=https://launchpad.net/ubuntu/+archive/primary/+files
+repo=/var/lib/nvidia-userland
+codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+ver=${NVIDIA_VERSION:-}
+
+if [[ -z $ver ]]; then
+    lookup=/etc/apt/sources.list.d/zz-nvidia-lookup.sources
+    cat > "$lookup" <<END
+Types: deb
+URIs: http://archive.ubuntu.com/ubuntu
+Suites: $codename-proposed
+Components: main restricted
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+END
+    apt-get update -qq
+    # One stanza per version of the metapackage: take the newest, the one
+    # the USB installs.
+    ver=$(apt-cache show "linux-modules-nvidia-$series-$kernel" |
+	awk -v dkms="nvidia-dkms-$series" '
+	    $1 == "Version:" { v = $2 }
+	    $1 == "Provides:" {
+		for (i = 2; i < NF; i++)
+		    if ($i == dkms && $(i + 1) == "(=") {
+			d = $(i + 2); sub(/\).*/, "", d); print v, d
+		    }
+	    }' | sort -V | tail -n 1 | cut -d' ' -f2)
+    rm -f "$lookup"
+    [[ -n $ver ]] ||
+	{ echo "$0: no modules release for nvidia-$series on $kernel" >&2; exit 1; }
+fi
+upstream=${ver%%-*}
+echo "NVIDIA userland: release $ver (modules of $kernel)"
+
+apt-get update -qq
+
+# What apt would install now, at the release the archive has: every
+# package of the driver's source shares the version of nvidia-utils.
+base=${series%-open}
+cand=$(apt-cache policy "nvidia-utils-$base" | awk '$1 == "Candidate:" { print $2 }')
+if [[ $cand != "$ver" ]]; then
+    mkdir -p "$repo"
+    apt-get install -s --no-install-recommends "$@" |
+	awk -v cand="$cand" '$1 == "Inst" && $3 == "(" cand {
+	    arch = $NF; gsub(/[][)]/, "", arch); sub(/:.*/, "", $2); print $2, arch
+	}' | sort -u > "$repo/.wanted"
+    [[ -s $repo/.wanted ]] ||
+	{ echo "$0: nothing of release $cand in: $*" >&2; exit 1; }
+    while read -r pkg arch; do
+	# nvidia-firmware-<series>-<release> has the release in its name.
+	pkg=${pkg//${cand%%-*}/$upstream}
+	if apt-cache madison "$pkg" | grep -qF "| $ver |"; then
+	    continue
+	fi
+	deb=${pkg}_${ver}_${arch}.deb
+	[[ -e $repo/$deb ]] || echo "$deb"
+    done < "$repo/.wanted" > "$repo/.fetch"
+    # Launchpad is slow, drops connections and cannot resume: fetch a
+    # few at a time and retry.
+    xargs -r -P 4 -I{} sh -c '
+	echo "fetching $2" &&
+	curl -fsSL --retry 10 --retry-all-errors \
+	    -o "$1/$2.part" "$3/$2" &&
+	mv "$1/$2.part" "$1/$2"' sh "$repo" {} "$LAUNCHPAD" < "$repo/.fetch"
+    rm -f "$repo/.fetch"
+    rm -f "$repo/.wanted"
+
+    (cd "$repo" && for deb in *.deb; do
+	dpkg-deb -f "$deb"
+	printf 'Filename: ./%s\nSize: %s\nSHA256: %s\n\n' "$deb" \
+	    "$(stat -c %s "$deb")" "$(sha256sum "$deb" | cut -d' ' -f1)"
+    done > Packages)
+    echo "deb [trusted=yes] file:$repo ./" \
+	> /etc/apt/sources.list.d/nvidia-userland.list
+fi
+
+cat > /etc/apt/preferences.d/nvidia-userland <<END
+# The NVIDIA modules of the Easy Anti-Cheat USB accept only this release.
+Package: *nvidia*
+Pin: version $upstream-*
+Pin-Priority: 1001
+END
+
+apt-get update -qq
+apt-get install -y --no-install-recommends "$@"
+echo "$upstream" > /etc/nvidia-userland-version

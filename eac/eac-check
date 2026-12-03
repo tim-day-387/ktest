@@ -101,6 +101,21 @@ check "kexec disabled on the command line" \
 # 8. BPF LSM
 check "BPF LSM active" grep -qw bpf /sys/kernel/security/lsm
 
+# Not an EAC requirement, but no game starts without it: the NVIDIA
+# modules accept only the userland of their exact release.
+if [[ -r /sys/module/nvidia/version ]]; then
+    kver=$(</sys/module/nvidia/version)
+    lib=$(compgen -G '/usr/lib/x86_64-linux-gnu/libnvidia-glcore.so.*' | head -n 1)
+    uver=${lib##*.so.}
+    if [[ -z $lib ]]; then
+	note "NVIDIA modules $kver loaded, no NVIDIA userland in this root"
+    elif [[ $uver == "$kver" ]]; then
+	ok "NVIDIA userland matches the modules ($kver)"
+    else
+	bad "NVIDIA userland $uver does not match the modules $kver"
+    fi
+fi
+
 echo
 if [[ $fail -eq 0 ]]; then
     echo "All checks passed."

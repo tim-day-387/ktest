@@ -24,8 +24,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     LC_ALL=C \
     LANG=C
 
-# Kernel flavour suffix of the metapackages, and extra packages to add,
-# e.g. linux-modules-nvidia-595-generic-hwe-26.04-edge.
+# Kernel flavour suffix of the metapackages, and extra packages to add.
 ARG KERNEL=generic-hwe-26.04-edge
 ARG EXTRA_PACKAGES=""
 
@@ -60,6 +59,25 @@ RUN apt-get update && apt-get install -y \
         lustre-client-utils lustre-server-utils \
  && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*.deb
 
+# The signed NVIDIA modules of a driver series, e.g. 595; none if empty.
+# They load the GSP firmware of their own
+# release, and accept only the userland of that release.  Neither follows
+# from the dependencies: nvidia-kernel-common brings the firmware of the
+# newest release in the archive, which the modules of a kernel still in
+# -proposed can be behind.  So ask the module for its release, install
+# that firmware, and record the release for the userland in the Lustre
+# root (eac/nvidia-userland-install, eac-check).
+ARG NVIDIA_SERIES=""
+RUN if [ -n "$NVIDIA_SERIES" ]; then \
+        apt-get update \
+     && apt-get install -y linux-modules-nvidia-${NVIDIA_SERIES}-${KERNEL} \
+     && ko=$(find /lib/modules -path "*/nvidia-${NVIDIA_SERIES}/nvidia.ko*" | head -n 1) \
+     && ver=$(modinfo -F version "$ko") && test -n "$ver" \
+     && apt-get install -y nvidia-firmware-${NVIDIA_SERIES%-open}-$ver \
+     && echo "$ver" > /etc/nvidia-modules-version \
+     && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*.deb; \
+    fi
+
 # The Lustre root mount: the stock-Lustre version of init/mount.lustreroot,
 # with the module parameters and tunables the ktest initramfs uses.
 COPY eac/mount.lustreroot /usr/sbin/mount.lustreroot
@@ -70,8 +88,17 @@ COPY eac/initramfs-lustre /etc/initramfs-tools/scripts/lustre
 COPY eac/grub-lustreroot /etc/grub.d/09_lustreroot
 COPY eac/grub-eac.cfg /etc/default/grub.d/50-eac.cfg
 COPY eac/eac-check /usr/local/sbin/eac-check
+COPY eac/lustre-help /usr/local/bin/lustre-help
 RUN chmod +x /usr/sbin/mount.lustreroot /etc/initramfs-tools/hooks/lustreroot \
-        /etc/grub.d/09_lustreroot /usr/local/sbin/eac-check
+        /etc/grub.d/09_lustreroot /usr/local/sbin/eac-check \
+        /usr/local/bin/lustre-help
+
+# Point at lustre-help on every interactive login.
+RUN printf '%s\n' \
+        'case $- in' \
+        "    *i*) echo \"EAC USB: run 'lustre-help' for how to mount or boot the Lustre root.\" ;;" \
+        'esac' \
+        > /etc/profile.d/lustre-help.sh
 
 # Without a netplan renderer NetworkManager leaves every wired interface
 # unmanaged.
