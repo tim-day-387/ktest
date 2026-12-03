@@ -57,6 +57,10 @@ usage()
     echo "  -h			Display this help and exit"
     echo '  -i <image>		Image to create, defaults to /var/lib/ktest/root.$arch (host architecture)'
     echo "  -u <user>		Seed an interactive login user (for create_lustre)"
+    echo "  -p <pool>		For create_lustre[_desktop]: create the datasets in"
+    echo "  			this imported ZFS pool (it may hold the running root)"
+    echo "  			instead of in an image file.  Needs a ktest kernel."
+    echo "  -f <fsname>		Lustre filesystem name, at most 8 characters"
 }
 
 if [[ $# = 0 ]]; then
@@ -66,14 +70,18 @@ fi
 
 ktest_image=""
 ktest_usb_username=""
+ktest_pool=""
+ktest_fsname=""
 CMD="cmd_$1"
 shift
 
-while getopts "hi:u:" arg; do
+while getopts "hi:u:p:f:" arg; do
     case $arg in
 	h) usage; exit 0 ;;
 	i) ktest_image=$OPTARG ;;
 	u) ktest_usb_username=$OPTARG ;;
+	p) ktest_pool=$OPTARG ;;
+	f) ktest_fsname=$OPTARG ;;
     esac
 done
 shift $(( OPTIND - 1 ))
@@ -301,6 +309,132 @@ cmd_umount_lustre()
     echo "Lustre image unmounted and exported"
 }
 
+# ----- create_lustre -p: datasets in an imported pool ---------------------
+
+# Seed the optional interactive login user (was the point of the old
+# create_usb).  The username comes from -u so it can't be baked into the
+# Containerfile.
+#   $1 - root of the extracted image
+_seed_user()
+{
+    [[ -n $ktest_usb_username ]] || return 0
+
+    echo "Creating user $ktest_usb_username..."
+    chroot "$1" useradd -m -s /bin/bash -G sudo "$ktest_usb_username"
+    chroot "$1" passwd -d "$ktest_usb_username"
+}
+
+_pool_datasets()
+{
+    echo "$ktest_pool/$LUSTRE_FSNAME-mgs_mdt" \
+	 "$ktest_pool/$LUSTRE_FSNAME-ost0" \
+	 "$ktest_pool/$LUSTRE_FSNAME-ost1"
+}
+
+_umount_pool_lustre()
+{
+    local mnt rc=0
+
+    sync
+    for mnt in "$pool_client_mnt" /mnt/$LUSTRE_FSNAME-OST0001 \
+	       /mnt/$LUSTRE_FSNAME-OST0000 /mnt/$LUSTRE_FSNAME-MDT0000; do
+	if mountpoint -q "$mnt"; then
+	    umount "$mnt" || rc=1
+	fi
+	rmdir "$mnt" 2>/dev/null || true
+    done
+    return $rc
+}
+
+# A failed run takes back the datasets it created, and nothing else.  They
+# stay if a target won't unmount; the message says what is left.
+_cleanup_pool_lustre()
+{
+    local ds
+
+    set +e
+    if ! _umount_pool_lustre; then
+	echo "Could not unmount $LUSTRE_FSNAME; left: ${pool_created[*]}"
+	return
+    fi
+    for ds in "${pool_created[@]}"; do
+	zfs destroy "$ds"
+    done
+}
+
+# Like _create_lustre_image, but the targets are new datasets in $ktest_pool,
+# which stays imported throughout and can be the pool the host's own Lustre
+# root lives in.  mount.lustreroot formats them on first mount, the way the
+# ktest kernel boots them; nothing here goes through mkfs.lustre or a tcp
+# NID.  With an MGS already running (there can be only one per node) the new
+# targets register with that one, and mount.lustreroot leaves a mark so the
+# filesystem's own MGS regenerates the logs when it first boots standalone.
+#   $1 - build function to run (build_root_image / build_desktop_image)
+#   $2 - container image tag to extract from
+_create_lustre_pool()
+{
+    local build_fn=$1 image_tag=$2
+    local ds mgs_arg=()
+
+    command -v zfs &>/dev/null || { echo "zfs not found - install ZFS"; exit 1; }
+
+    if ! zpool list "$ktest_pool" &>/dev/null; then
+	echo "ZFS pool '$ktest_pool' is not imported"
+	exit 1
+    fi
+    if [[ ! $LUSTRE_FSNAME =~ ^[A-Za-z0-9_]{1,8}$ ]]; then
+	echo "invalid Lustre fsname '$LUSTRE_FSNAME' (1-8 of A-Za-z0-9_)"
+	exit 1
+    fi
+    if [[ ! -e /sys/fs/lustre/allow_register ]]; then
+	echo "-p needs a ktest kernel with Lustre loaded (no /sys/fs/lustre/allow_register)"
+	exit 1
+    fi
+    for ds in $(_pool_datasets); do
+	if zfs list "$ds" &>/dev/null; then
+	    echo "$ds already exists; pick another name with -f"
+	    exit 1
+	fi
+    done
+    # Formatting replaces the MGS's logs for this fsname, so it must not
+    # belong to anything in use, wherever its targets live.
+    if compgen -G "/sys/fs/lustre/*/$LUSTRE_FSNAME-*" >/dev/null; then
+	echo "a Lustre filesystem named '$LUSTRE_FSNAME' is in use on this node"
+	exit 1
+    fi
+
+    [[ -e /sys/fs/lustre/mgs/MGS ]] && mgs_arg=(--no-mgs)
+
+    "$build_fn"
+
+    pool_client_mnt=/mnt/root_image-$LUSTRE_FSNAME
+    pool_created=()
+    trap '_cleanup_pool_lustre' EXIT
+
+    # What mkfs.lustre sets on a ZFS target, less its recordsize=1M on the
+    # OSTs: this is a root filesystem, mostly small files and rewrites.
+    for ds in $(_pool_datasets); do
+	zfs create -o canmount=off -o xattr=sa -o dnodesize=auto "$ds"
+	pool_created+=("$ds")
+    done
+
+    "$ktest_dir/init/mount.lustreroot" "${mgs_arg[@]}" --format \
+	"$LUSTRE_FSNAME" "$ktest_pool" "$pool_client_mnt"
+
+    echo "Extracting root image into $pool_client_mnt..."
+    extract_image_to "$image_tag" "$pool_client_mnt"
+
+    _seed_user "$pool_client_mnt"
+
+    echo "Unmounting Lustre..."
+    _umount_pool_lustre
+    trap '' EXIT
+
+    echo "Created Lustre filesystem $LUSTRE_FSNAME in pool $ktest_pool:"
+    printf '  %s\n' "${pool_created[@]}"
+    echo "Boot it with lustreroot=$ktest_pool,fsname=$LUSTRE_FSNAME"
+}
+
 # ----- cmd_create_lustre -------------------------------------------------
 
 # Shared implementation for create_lustre and create_lustre_desktop. Builds
@@ -312,6 +446,13 @@ cmd_umount_lustre()
 _create_lustre_image()
 {
     local build_fn=$1 image_tag=$2
+
+    [[ -n $ktest_fsname ]] && LUSTRE_FSNAME=$ktest_fsname
+
+    if [[ -n $ktest_pool ]]; then
+	_create_lustre_pool "$build_fn" "$image_tag"
+	return
+    fi
 
     if [[ -e $ktest_image ]]; then
 	echo "$ktest_image already exists"
@@ -373,13 +514,7 @@ _create_lustre_image()
     echo "Extracting root image into Lustre client mount..."
     extract_image_to "$image_tag" "$LUSTRE_CLIENT_MNT"
 
-    # Optional interactive login user (was the point of the old create_usb).
-    # The username comes from -u so it can't be baked into the Containerfile.
-    if [[ -n $ktest_usb_username ]]; then
-	echo "Creating user $ktest_usb_username..."
-	chroot "$LUSTRE_CLIENT_MNT" useradd -m -s /bin/bash -G sudo "$ktest_usb_username"
-	chroot "$LUSTRE_CLIENT_MNT" passwd -d "$ktest_usb_username"
-    fi
+    _seed_user "$LUSTRE_CLIENT_MNT"
 
     echo "Unmounting Lustre..."
     _clean_lustre

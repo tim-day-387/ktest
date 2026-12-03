@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-only
 #
-# mount.lustreroot [--no-mgs] <fsname> <pool> <path>
+# mount.lustreroot [--no-mgs] [--format] <fsname> <pool> <path>
 #
 # Bring up the local server targets of an already imported ZFS pool
 # (pool/<fsname>-mgs_mdt, pool/<fsname>-ost0, pool/<fsname>-ost1) under
@@ -11,6 +11,14 @@
 # --no-mgs leaves the mgs_mdt target's embedded MGS dormant so the targets
 # register with an MGS already running on this node (there can be only one),
 # e.g. from an earlier mount.lustreroot for another filesystem.
+#
+# --format is for the first mount of new, empty datasets (root_image -p):
+# the targets are formatted and registered from scratch, replacing whatever
+# configuration the MGS still holds under that fsname.  A filesystem
+# formatted with --no-mgs has its configuration logs on the other MGS, not
+# on its own mgs_mdt, so that dataset is marked with the ZFS property
+# ktest:writeconf=on.  The first mount that does start the embedded MGS
+# sees the mark, regenerates the logs there (writeconf) and clears it.
 #
 # Lustre tunables from /etc/setparams.conf (lctl set_param syntax) are
 # applied after every mount step, so each takes effect as soon as its obd
@@ -76,24 +84,74 @@ function mount_target() {
     setparams_apply
 }
 
+# The MGS only takes targets it has no logs for while allow_register is
+# open; it is closed by default.  Open it for the mounts that write logs
+# from scratch and put the old setting back afterwards.
+ALLOW_REGISTER=/sys/fs/lustre/allow_register
+allow_register_saved=
+
+function allow_register_open() {
+    allow_register_saved=$(<$ALLOW_REGISTER) || return 1
+    echo 10m > $ALLOW_REGISTER
+}
+
+function allow_register_restore() {
+    [[ -n $allow_register_saved ]] || return 0
+    # A window that was already open reads back as its expiry; only a
+    # closed one is worth restoring.
+    [[ $allow_register_saved != 0 ]] || echo 0 > $ALLOW_REGISTER
+    allow_register_saved=
+}
+
 mgs=mgs
+format=false
 while [[ $1 == -* ]]; do
     case $1 in
 	--no-mgs) mgs=mgsnode=0@lo ;;
+	--format) format=true ;;
 	*) err "unknown option: $1"; exit 1 ;;
     esac
     shift
 done
-[[ $# -eq 3 ]] || { err "usage: mount.lustreroot [--no-mgs] <fsname> <pool> <path>"; exit 1; }
+[[ $# -eq 3 ]] ||
+    { err "usage: mount.lustreroot [--no-mgs] [--format] <fsname> <pool> <path>"; exit 1; }
 fsname=$1 pool=$2 path=$3
 
-info "mounting lustre fsname=$fsname pool=$pool path=$path ($mgs)"
+# Extra target options: empty for an ordinary mount.
+regen=
+clear_mark=false
+if $format; then
+    regen=virgin,writeconf,
+    if [[ $mgs != mgs ]]; then
+	zfs set ktest:writeconf=on "$pool/$fsname-mgs_mdt" ||
+	    { err "cannot mark $pool/$fsname-mgs_mdt for writeconf"; exit 1; }
+    fi
+elif [[ $mgs == mgs &&
+	$(zfs get -H -o value ktest:writeconf "$pool/$fsname-mgs_mdt" 2>/dev/null) == on ]]; then
+    info "$fsname was formatted under another MGS, regenerating its logs"
+    regen=writeconf,
+    clear_mark=true
+fi
+
+info "mounting lustre fsname=$fsname pool=$pool path=$path ($regen$mgs)"
+
+if [[ -n $regen ]]; then
+    allow_register_open || { err "cannot open $ALLOW_REGISTER"; exit 1; }
+fi
 
 # The MGS/MDT first: the OSTs register with it.
-mount_target "$pool/$fsname-mgs_mdt" "$fsname-MDT0000" "$mgs" &&
-mount_target "$pool/$fsname-ost0" "$fsname-OST0000" mgsnode=0@lo &&
-mount_target "$pool/$fsname-ost1" "$fsname-OST0001" mgsnode=0@lo &&
-lustre_mount "0@lo:/$fsname" "$path" "network=lo,user_xattr,device=0@lo:/$fsname" || exit 1
+mount_target "$pool/$fsname-mgs_mdt" "$fsname-MDT0000" "$regen$mgs" &&
+mount_target "$pool/$fsname-ost0" "$fsname-OST0000" "${regen}mgsnode=0@lo" &&
+mount_target "$pool/$fsname-ost1" "$fsname-OST0001" "${regen}mgsnode=0@lo" &&
+lustre_mount "0@lo:/$fsname" "$path" "network=lo,user_xattr,device=0@lo:/$fsname"
+rc=$?
+allow_register_restore
+[[ $rc -eq 0 ]] || exit 1
+
+if $clear_mark; then
+    zfs inherit ktest:writeconf "$pool/$fsname-mgs_mdt" ||
+	err "cannot clear ktest:writeconf on $pool/$fsname-mgs_mdt"
+fi
 
 setparams_apply true
 info "lustre $fsname mounted on $path"
