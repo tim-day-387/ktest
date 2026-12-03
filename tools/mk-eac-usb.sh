@@ -25,24 +25,30 @@ ktest_dir=$(dirname "$(dirname "$(readlink -f "$0")")")
 IMAGE_TAG=localhost/ktest-eac-usb:latest
 CONTAINERFILE=$ktest_dir/containers/Containerfile.eac-usb
 ESP_SIZE=1GiB
+# The uid of the desktop user in the Lustre root (DESKTOP_UID of
+# containers/Containerfile.desktop), so the files there are the user's own
+# when the Lustre root is mounted from the USB's console.
+USER_UID=1000
 
 usage() {
     cat <<EOF
-Usage: $0 [OPTION]... /dev/DEVICE
+Usage: $0 -l POOL,fsname=NAME [OPTION]... /dev/DEVICE
 
 DESTROYS everything on /dev/DEVICE and installs Ubuntu 26.04 with the
 Canonical-signed kernel, ZFS and Lustre modules onto it.
 
 Options:
-  -l POOL[,fsname=NAME]  Lustre root to boot (default rootfs,fsname=dd961847)
+  -l POOL,fsname=NAME    Lustre root to boot, e.g. rootfs,fsname=876837e9
+                         (required: fsnames are random, see root_image)
   -c "ARGS"              extra kernel options for the Lustre root entry
   -b lustre|usb          default GRUB entry: the Lustre root (default) or
                          the USB's own Ubuntu, a console
   -n SERIES              install Canonical's signed NVIDIA modules of a
                          driver series, e.g. 595, with their firmware
   -p "PACKAGES"          extra packages
-  -u USER                create a sudo user (asks for the password);
-                         otherwise asks for a root password
+  -u USER                create a sudo user with uid $USER_UID, the uid of
+                         the user of the Lustre root (asks for the
+                         password); otherwise asks for a root password
   -a                     log USER in on the first console without a
                          password, and let sudo run without one (needs -u)
   -y                     don't ask for confirmation or passwords (leaves
@@ -51,7 +57,7 @@ Options:
 EOF
 }
 
-lustreroot=rootfs,fsname=dd961847
+lustreroot=
 lustre_cmdline=
 extra_packages=
 nvidia_series=
@@ -87,6 +93,8 @@ case $default_entry in
     *) die "-b takes lustre or usb, not '$default_entry'" ;;
 esac
 ! $autologin || [[ -n $user ]] || die "-a needs a user (-u)"
+[[ $lustreroot == ?*,fsname=?* ]] ||
+    die "-l POOL,fsname=NAME is required (zfs list shows POOL/NAME-mgs_mdt)"
 
 [[ $(id -u) -eq 0 ]] || die "must be root - re-run under sudo"
 [[ -b $dev ]] || die "not a block device: $dev"
@@ -190,7 +198,13 @@ done
 in_root() { chroot "$root" /usr/bin/env -i PATH=/usr/sbin:/usr/bin "$@"; }
 
 if [[ -n $user ]]; then
-    in_root useradd -m -s /bin/bash -G sudo "$user"
+    # Ubuntu's base image ships a default 'ubuntu' user at this uid; drop
+    # whoever holds it.
+    if existing=$(in_root getent passwd $USER_UID | cut -d: -f1) &&
+       [[ -n $existing ]]; then
+	in_root userdel -r "$existing" 2>/dev/null || in_root userdel "$existing"
+    fi
+    in_root useradd -m -u $USER_UID -s /bin/bash -G sudo "$user"
     if $autologin; then
 	# The password can stay locked: nothing asks for it.  That also
 	# keeps the account closed to ssh.
