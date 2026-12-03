@@ -12,11 +12,14 @@
 # The ktest kernels mount everything with network=lo.  A stock server
 # refuses that: a target must have a NID other than 0@lo to register
 # with.  So give LNet one that needs no network: a dummy interface,
-# lroot0, as the only tcp network.  Its address is the one the targets
-# were formatted with (the lustre:mgsnode property of ost0), so the NIDs
-# in the configuration logs are local, whether the filesystem was created
-# by a stock mkfs.lustre or has been served over 0@lo so far.  --ip
-# overrides it.
+# lroot0, as the only tcp network.  Its address has to be the one in the
+# configuration logs of the filesystem: the client finds the MDT and the
+# OSTs by the NIDs recorded there, and hangs in mount if they are not
+# local.  A filesystem served over network=lo so far still has whatever
+# tcp NID the node had when its targets first registered.  So the address
+# is read from the client log, straight from the mgs_mdt dataset, before
+# LNet starts.  Failing that it is the lustre:mgsnode property of ost0,
+# which a stock mkfs.lustre sets.  --ip overrides both.
 #
 # --no-mgs leaves the mgs_mdt target's embedded MGS dormant so the targets
 # register with an MGS already running on this node.
@@ -78,6 +81,23 @@ function setparams_apply() {
     return 0
 }
 
+# log_ip <dataset> <fsname> - the address of the first IPv4 tcp NID of a
+# target in the client configuration log.  The dataset is not in use yet,
+# so it can be mounted through the ZPL, read-only, for llog_reader.
+function log_ip() {
+    local dir=/run/lustreroot-llog ip
+
+    command -v llog_reader >/dev/null || return 1
+    mkdir -p "$dir"
+    mount -i -t zfs -o ro "$1" "$dir" 2>/dev/null || { rmdir "$dir"; return 1; }
+    # The initramfs has only what busybox and the hook provide: no head.
+    ip=$(llog_reader "$dir/CONFIGS/$2-client" 2>/dev/null | grep -v SKIP |
+	sed -n '/add_uuid.*nid=[0-9.]*@tcp(/{s/.*nid=\([0-9.]*\)@tcp(.*/\1/p;q}')
+    umount "$dir"
+    rmdir "$dir"
+    [[ -n $ip ]] && echo "$ip"
+}
+
 # setup_lnet <ip> - put LNet's only tcp network on a dummy interface
 function setup_lnet() {
     if [[ ! -e /sys/class/net/$NETDEV ]]; then
@@ -111,10 +131,14 @@ function lustre_mount() {
     return 1
 }
 
-# mount_target <dataset> <svname> <mgs|mgsnode=...> - one server target
+# mount_target <dataset> <svname> <mgs|mgsnode=...> - one server target.
+# abort_recov: the only client there ever was is this node's, and it is
+# gone after a reboot.  Without it a target that was not unmounted cleanly
+# waits out its recovery window, 5 to 15 minutes, before the new client
+# may connect.
 function mount_target() {
     lustre_mount lustre_tgt "$1" "/mnt/$2" \
-	"svname=$2,$3,update,osd=osd-zfs,device=$1" || return 1
+	"svname=$2,$3,update,abort_recov,osd=osd-zfs,device=$1" || return 1
     setparams_apply
 }
 
@@ -132,6 +156,9 @@ done
     { err "usage: mount.lustreroot [--no-mgs] [--ip <addr>] <fsname> <pool> <path>"; exit 1; }
 fsname=$1 pool=$2 path=$3
 
+if [[ -z $ip ]]; then
+    ip=$(log_ip "$pool/$fsname-mgs_mdt" "$fsname")
+fi
 if [[ -z $ip ]]; then
     ip=$(zfs get -H -o value lustre:mgsnode "$pool/$fsname-ost0" 2>/dev/null)
     # First NID only, and only if it is an IPv4 tcp one.

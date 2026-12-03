@@ -24,6 +24,8 @@ copy_exec /usr/sbin/zpool
 copy_exec /usr/sbin/zfs
 copy_exec /usr/sbin/lctl
 copy_exec /usr/sbin/lnetctl
+# mount.lustreroot reads the NID of the targets from the client log.
+copy_exec /usr/sbin/llog_reader
 copy_exec /usr/sbin/mount.lustreroot
 
 copy_file config /etc/setparams.conf
