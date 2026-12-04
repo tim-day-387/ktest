@@ -98,6 +98,15 @@ function log_ip() {
     [[ -n $ip ]] && echo "$ip"
 }
 
+# release_zpl <dataset> - unmount a target that is mounted through the
+# ZPL.  A `zpool import` without -N mounts every dataset that has
+# canmount=on, and the target mount then fails with EBUSY.
+function release_zpl() {
+    [[ $(zfs get -H -o value mounted "$1" 2>/dev/null) == yes ]] || return 0
+    info "$1 is mounted as a ZFS filesystem, unmounting it"
+    run zfs umount "$1"
+}
+
 # setup_lnet <ip> - put LNet's only tcp network on a dummy interface
 function setup_lnet() {
     if [[ ! -e /sys/class/net/$NETDEV ]]; then
@@ -155,6 +164,10 @@ done
 [[ $# -eq 3 ]] ||
     { err "usage: mount.lustreroot [--no-mgs] [--ip <addr>] <fsname> <pool> <path>"; exit 1; }
 fsname=$1 pool=$2 path=$3
+
+for target in mgs_mdt ost0 ost1; do
+    release_zpl "$pool/$fsname-$target" || exit 1
+done
 
 if [[ -z $ip ]]; then
     ip=$(log_ip "$pool/$fsname-mgs_mdt" "$fsname")
