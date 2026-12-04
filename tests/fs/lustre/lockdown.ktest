@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
+
+#
+# Check what Lustre refuses once the kernel is locked down in
+# confidentiality mode: raw pointers in the debug log and automatic
+# debug log dumps. The modules are unsigned, so they are loaded and
+# the filesystem is mounted before the lockdown.
+#
+
+. "$(dirname "$(readlink -e "${BASH_SOURCE[0]}")")/lustre-libs.sh"
+
+require-lustre-kernel-config
+require-kernel-config SECURITY
+require-kernel-config SECURITYFS
+require-kernel-config SECURITY_LOCKDOWN_LSM
+require-kernel-config SECURITY_LOCKDOWN_LSM_EARLY
+
+config-mem 10G
+config-timeout 120
+
+rawp=/sys/module/libcfs/parameters/libcfs_debug_raw_pointers
+
+count_dumps()
+{
+    # kernel threads may not share the test's root, so count the dump
+    # attempts on the console and list the files only for information
+    find /dev -maxdepth 1 -name 'lustre-log.*' >&2
+    dmesg | grep -c "dumping log to" || true
+}
+
+# Evict the local client from the MDT; with dump_on_timeout this dumps
+# the debug log. Wait for the client to reconnect afterwards.
+evict_client()
+{
+    local mnt uuid i
+
+    mnt="$(awk '$3 == "lustre" && $1 ~ /:\// { print $2; exit }' /proc/mounts)"
+    uuid="$("$LCTL" get_param -n llite.*.uuid | head -n1)"
+
+    sleep 2
+    "$LCTL" set_param mdt.*MDT0000.evict_client="$uuid"
+    sleep 2
+    for i in $(seq 30); do
+	stat "$mnt" > /dev/null 2>&1 && touch "$mnt/f.$i" 2> /dev/null && break
+	sleep 1
+    done
+}
+
+test_lockdown()
+{
+    local before after
+
+    setup_lustrefs
+    mount -t securityfs securityfs /sys/kernel/security 2>/dev/null || true
+    cat /sys/kernel/security/lockdown
+
+    echo "=== before lockdown: everything is allowed"
+    echo 1 > $rawp
+    [[ "$(cat $rawp)" == "Y" ]]
+    echo 0 > $rawp
+    "$LCTL" set_param debug_raw_pointers=1
+    [[ "$("$LCTL" get_param -n debug_raw_pointers)" == "1" ]]
+    "$LCTL" set_param debug_raw_pointers=0
+    "$LCTL" set_param dump_on_timeout=1
+    echo /dev/lustre-log > /sys/module/libcfs/parameters/libcfs_debug_file_path
+
+    before=$(count_dumps)
+    evict_client
+    after=$(count_dumps)
+    echo "dumps before lockdown: $before -> $after"
+    (( after > before ))
+
+    echo "=== lock down"
+    echo confidentiality > /sys/kernel/security/lockdown
+    cat /sys/kernel/security/lockdown
+
+    echo "=== raw pointers are refused"
+    if echo 1 > $rawp; then
+	echo "FAIL: module parameter accepted"; return 1
+    fi
+    [[ "$(cat $rawp)" == "N" ]]
+    if "$LCTL" set_param debug_raw_pointers=1; then
+	echo "FAIL: debug_raw_pointers accepted"; return 1
+    fi
+    [[ "$("$LCTL" get_param -n debug_raw_pointers)" == "0" ]]
+    # turning them off is still allowed
+    echo 0 > $rawp
+    "$LCTL" set_param debug_raw_pointers=0
+
+    echo "=== the debug log is not dumped"
+    before=$(count_dumps)
+    evict_client
+    after=$(count_dumps)
+    echo "dumps after lockdown: $before -> $after"
+    (( after == before ))
+
+    echo "=== debugfs is already locked down by the kernel"
+    if "$LCTL" set_param fail_loc=0x1; then
+	echo "FAIL: fail_loc accepted"; return 1
+    fi
+    if "$LCTL" dk /tmp/dk.out; then
+	echo "FAIL: lctl dk worked"; return 1
+    fi
+
+    dmesg | grep -i "lockdown" | tail -n 20
+}
+
+main "$@"

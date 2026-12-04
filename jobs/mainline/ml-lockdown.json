@@ -1,0 +1,15 @@
+{
+  "jobs": [
+    {
+      "name": "lustre_mainline",
+      "platform": "mainline",
+      "build": "tests/fs/lustre/lockdown.ktest"
+    },
+    {
+      "name": "boot",
+      "platform": "mainline",
+      "run": "tests/fs/lustre/lockdown.ktest",
+      "depends_on": ["lustre_mainline"]
+    }
+  ]
+}
