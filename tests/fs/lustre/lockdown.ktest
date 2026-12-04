@@ -3,7 +3,7 @@
 
 #
 # Check what Lustre refuses once the kernel is locked down in
-# confidentiality mode: raw pointers in the debug log and automatic
+# confidentiality mode: the debug log, raw pointers and automatic
 # debug log dumps. The modules are unsigned, so they are loaded and
 # the filesystem is mounted before the lockdown.
 #
@@ -56,6 +56,11 @@ test_lockdown()
     cat /sys/kernel/security/lockdown
 
     echo "=== before lockdown: everything is allowed"
+    # device names must not hold kernel addresses
+    "$LCTL" dl
+    if "$LCTL" dl | grep -E -- '-ffff[0-9a-f]{12}'; then
+	echo "FAIL: kernel address in a device name"; return 1
+    fi
     echo 1 > $rawp
     [[ "$(cat $rawp)" == "Y" ]]
     echo 0 > $rawp
@@ -71,9 +76,49 @@ test_lockdown()
     echo "dumps before lockdown: $before -> $after"
     (( after > before ))
 
+    # debugfs only checks lockdown at open, so keep these files open;
+    # also leave raw pointers on across the lockdown
+    exec 8> /sys/kernel/debug/lnet/daemon_file
+    exec 9> /sys/kernel/debug/lnet/dump_kernel
+    exec 7> /sys/kernel/debug/lnet/fail_loc
+    cat /sys/kernel/debug/lustre/llite/*/dump_page_cache > /dev/null
+    echo /tmp/dk-before > /sys/kernel/debug/lnet/dump_kernel
+    [[ -s /tmp/dk-before ]]
+    echo 1 > $rawp
+    # console and fault settings are still accepted
+    echo 0 > /sys/module/libcfs/parameters/libcfs_panic_on_lbug
+    echo 1 > /sys/module/libcfs/parameters/libcfs_panic_on_lbug
+    "$LCTL" net_drop_add -s '*' -d '*' -r 1000000
+    "$LCTL" net_drop_del -a
+
     echo "=== lock down"
     echo confidentiality > /sys/kernel/security/lockdown
     cat /sys/kernel/security/lockdown
+
+    echo "=== the debug log is disabled"
+    "$LCTL" get_param -n version > /dev/null
+    sleep 3
+    dmesg | grep "debug log is disabled"
+    [[ "$(cat $rawp)" == "N" ]]
+    if echo /tmp/dk-after >&9; then
+	echo "FAIL: dump_kernel worked through an old fd"; return 1
+    fi
+    [[ ! -e /tmp/dk-after ]]
+    if echo /tmp/daemon-after >&8; then
+	echo "FAIL: daemon_file worked through an old fd"; return 1
+    fi
+    if echo 0x1 >&7; then
+	echo "FAIL: fail_loc worked through an old fd"; return 1
+    fi
+    exec 7>&- 8>&- 9>&-
+
+    echo "=== test and debug interfaces are refused"
+    if cat /sys/kernel/debug/lustre/llite/*/dump_page_cache > /dev/null; then
+	echo "FAIL: dump_page_cache is readable"; return 1
+    fi
+    if "$LCTL" attach echo_client lockdown_ec lockdown_ec_UUID; then
+	echo "FAIL: device attach accepted"; return 1
+    fi
 
     echo "=== raw pointers are refused"
     if echo 1 > $rawp; then
@@ -87,6 +132,36 @@ test_lockdown()
     # turning them off is still allowed
     echo 0 > $rawp
     "$LCTL" set_param debug_raw_pointers=0
+
+    echo "=== the other debug log parameters are refused"
+    local params=/sys/module/libcfs/parameters
+    if echo 100 > $params/libcfs_debug_mb; then
+	echo "FAIL: debug_mb accepted"; return 1
+    fi
+    if echo /tmp/lustre-log > $params/libcfs_debug_file_path; then
+	echo "FAIL: debug_file_path accepted"; return 1
+    fi
+    if echo 0 > $params/libcfs_panic_on_lbug; then
+	echo "FAIL: panic_on_lbug=0 accepted"; return 1
+    fi
+    echo 1 > $params/libcfs_panic_on_lbug
+    if echo 0xffffffff > $params/libcfs_printk; then
+	echo "FAIL: printk accepted"; return 1
+    fi
+    if echo 1 > $params/libcfs_subsystem_printk; then
+	echo "FAIL: subsystem_printk accepted"; return 1
+    fi
+    echo 0 > $params/libcfs_subsystem_printk
+    if "$LCTL" set_param dump_on_eviction=1; then
+	echo "FAIL: dump_on_eviction accepted"; return 1
+    fi
+    "$LCTL" set_param dump_on_eviction=0
+    if "$LCTL" set_param dump_on_timeout=2; then
+	echo "FAIL: dump_on_timeout accepted"; return 1
+    fi
+    if "$LCTL" net_drop_add -s '*' -d '*' -r 1000000; then
+	echo "FAIL: LNet fault rule accepted"; return 1
+    fi
 
     echo "=== the debug log is not dumped"
     before=$(count_dumps)
