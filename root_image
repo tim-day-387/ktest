@@ -98,7 +98,7 @@ mkdir -p "$(dirname "$ktest_image")"
 build_base_image()
 {
     echo "Building base container image ($ROOT_BASE_TAG)..."
-    podman build \
+    podman build --network=host \
 	--build-arg "BASE=$ROOT_IMAGE_BASE" \
 	-f "$CONTAINERFILE_BASE" \
 	-t "$ROOT_BASE_TAG" \
@@ -114,7 +114,7 @@ build_variant_image()
     build_base_image
 
     echo "Building container image ($tag)..."
-    podman build \
+    podman build --network=host \
 	--build-arg "ROOT_BASE=$ROOT_BASE_TAG" \
 	-f "$containerfile" \
 	-t "$tag" \
@@ -171,7 +171,9 @@ cmd_create()
     # loop device is not permitted. Both the extraction and mke2fs run in the
     # same user namespace, so ownership is recorded with the right uids.
     # rootfs is deliberately not 'local' so the EXIT trap can see it.
-    rootfs=$(mktemp --tmpdir -d root_image-rootfs-XXXXXXXXXX)
+    # Default to /var/tmp: the unpacked rootfs is several GB, too large for a
+    # tmpfs /tmp. sudo resets TMPDIR, so set it only to choose another disk.
+    rootfs=$(mktemp --tmpdir="${TMPDIR:-/var/tmp}" -d root_image-rootfs-XXXXXXXXXX)
     trap 'rm -rf "$rootfs"; rm -f "$ktest_image".new' EXIT
 
     echo "Extracting root image..."
