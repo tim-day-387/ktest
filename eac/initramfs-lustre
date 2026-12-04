@@ -9,7 +9,8 @@
 #   ktestusb=<device>                  this USB's root; its /lib/modules and
 #                                      /lib/firmware are bound into the
 #                                      Lustre root, which has neither for
-#                                      this kernel
+#                                      this kernel, with dpkg told to
+#                                      leave both alone
 #
 # mount.lustreroot loads Lustre and gives LNet a dummy interface to run
 # on, so no network is needed.
@@ -42,6 +43,19 @@ lustre_bind_usb()
 		mount --bind "/run/ktest-usb/usr/lib/$dir" "$base/$dir" ||
 			return 1
 	done
+
+	# Both are read-only now, and dpkg fails on a package that ships
+	# files there.  Tell it to skip them, for this boot only: the
+	# excludes are bound over a file that is otherwise empty, so under
+	# a ktest kernel, where the directories are the root's own, packages
+	# install into them as usual.
+	if [ -e /run/ktest-usb/usr/share/ktest/dpkg-usb-binds.cfg ]; then
+		mkdir -p "${rootmnt}/etc/dpkg/dpkg.cfg.d"
+		: >> "${rootmnt}/etc/dpkg/dpkg.cfg.d/eac-usb-binds"
+		mount --bind /run/ktest-usb/usr/share/ktest/dpkg-usb-binds.cfg \
+			"${rootmnt}/etc/dpkg/dpkg.cfg.d/eac-usb-binds" ||
+			echo "lustre root: dpkg will fail on modules and firmware"
+	fi
 }
 
 mountroot()

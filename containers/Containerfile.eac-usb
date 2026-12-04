@@ -89,6 +89,7 @@ COPY eac/grub-lustreroot /etc/grub.d/09_lustreroot
 COPY eac/grub-eac.cfg /etc/default/grub.d/50-eac.cfg
 COPY eac/eac-check /usr/local/sbin/eac-check
 COPY eac/lustre-help /usr/local/bin/lustre-help
+COPY eac/dpkg-usb-binds.cfg /usr/share/ktest/dpkg-usb-binds.cfg
 RUN chmod +x /usr/sbin/mount.lustreroot /etc/initramfs-tools/hooks/lustreroot \
         /etc/grub.d/09_lustreroot /usr/local/sbin/eac-check \
         /usr/local/bin/lustre-help
