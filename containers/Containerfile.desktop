@@ -159,6 +159,21 @@ RUN jj=$(curl -fsSLI -o /dev/null -w '%{url_effective}' \
         | tar -xzf - -C /usr/local/bin ./jj \
  && jj --version
 
+# Wine under Proton (Steam, the Epic Games Launcher) on a Lustre home:
+#   - 32-bit Windows programs fail to start with fsync or esync (error
+#     731, "Failed to open fsync shared memory file"), which takes the
+#     Easy Anti-Cheat installer with it.  Probably the inode numbers,
+#     which do not fit in 32 bits here; not proven.  The systemd user
+#     manager reads environment.d, so everything started from the desktop
+#     session gets the two variables.
+#   - with both off Wine falls back to synchronization in wineserver,
+#     which is slow.  Proton uses ntsync instead when /dev/ntsync is
+#     there, and still needs the variables.
+RUN install -d /etc/environment.d /etc/modules-load.d \
+ && printf '%s\n' 'PROTON_NO_FSYNC=1' 'PROTON_NO_ESYNC=1' \
+        > /etc/environment.d/50-proton-lustre.conf \
+ && echo ntsync > /etc/modules-load.d/ntsync.conf
+
 # Passwordless sudo for the sudo group
 RUN echo '%sudo ALL=(ALL:ALL) NOPASSWD:ALL' > /etc/sudoers.d/90-nopasswd \
  && chmod 0440 /etc/sudoers.d/90-nopasswd
