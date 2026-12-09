@@ -82,6 +82,8 @@ RUN apt-get update && apt-get install -y \
         mesa-utils vulkan-tools libxcb-cursor0 \
         grub-efi-amd64 efibootmgr rsyslog logrotate systemd-timesyncd \
         vim-tiny whiptail brotli errno \
+        git-email texlive-latex-base texlive-latex-extra nodejs npm \
+        python3-pip python3-venv black flake8 pylint pydocstyle \
  && rm -rf /var/lib/apt/lists/*
 
 # This root also boots from the Easy Anti-Cheat USB (tools/mk-eac-usb.sh),
