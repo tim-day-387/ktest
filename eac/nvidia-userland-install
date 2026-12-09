@@ -14,8 +14,10 @@
 # The release is read from the Provides of the modules metapackage, with
 # -proposed enabled for the lookup only.  NVIDIA_VERSION=<deb version>
 # overrides it.  If the archive no longer has that release, the packages
-# are fetched from Launchpad, which keeps superseded builds, into a local
-# apt repository.  A pin holds the release against later upgrades.
+# are fetched into a local apt repository: from snapshot.ubuntu.com, the
+# archive as it was while the release was current, and failing that from
+# Launchpad, which keeps superseded builds.  A pin holds the release
+# against later upgrades.
 #
 # For container builds (containers/Containerfile.desktop): it changes the
 # apt configuration of the system it runs in.
@@ -27,6 +29,7 @@ series=$1 kernel=$2
 shift 2
 
 LAUNCHPAD=https://launchpad.net/ubuntu/+archive/primary/+files
+SNAPSHOT=https://snapshot.ubuntu.com/ubuntu
 repo=/var/lib/nvidia-userland
 codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
 ver=${NVIDIA_VERSION:-}
@@ -61,6 +64,19 @@ echo "NVIDIA userland: release $ver (modules of $kernel)"
 
 apt-get update -qq
 
+# fetch <url> <retries> - download what is in .fetch and not here yet from
+# <url>, a few at a time.  A transfer that stalls for a minute is retried.
+fetch()
+{
+    xargs -r -P 4 -I{} sh -c '
+	[ -e "$1/$2" ] && exit 0
+	echo "fetching $3/$2" &&
+	curl -fsSL --retry "$4" --retry-all-errors --connect-timeout 30 \
+	    --speed-limit 1024 --speed-time 60 \
+	    -o "$1/$2.part" "$3/$2" &&
+	mv "$1/$2.part" "$1/$2"' sh "$repo" {} "$1" "$2" < "$repo/.fetch"
+}
+
 # What apt would install now, at the release the archive has: every
 # package of the driver's source shares the version of nvidia-utils.
 base=${series%-open}
@@ -82,13 +98,22 @@ if [[ $cand != "$ver" ]]; then
 	deb=${pkg}_${ver}_${arch}.deb
 	[[ -e $repo/$deb ]] || echo "$deb"
     done < "$repo/.wanted" > "$repo/.fetch"
-    # Launchpad is slow, drops connections and cannot resume: fetch a
-    # few at a time and retry.
-    xargs -r -P 4 -I{} sh -c '
-	echo "fetching $2" &&
-	curl -fsSL --retry 10 --retry-all-errors \
-	    -o "$1/$2.part" "$3/$2" &&
-	mv "$1/$2.part" "$1/$2"' sh "$repo" {} "$LAUNCHPAD" < "$repo/.fetch"
+    # An archive snapshot from when the release was current is the quick
+    # source.  Look back two weeks at a time for one that has it.
+    first=$(head -n 1 "$repo/.fetch")
+    pool=$(apt-cache show "nvidia-utils-$base" |
+	awk '$1 == "Filename:" && !dir { dir = $2; sub(/\/[^\/]*$/, "", dir); print dir }')
+    for ((weeks = 0; weeks < 26; weeks += 2)); do
+	[[ -n $first && -n $pool ]] || break
+	url=$SNAPSHOT/$(date -u -d "$weeks weeks ago" +%Y%m%dT000000Z)/$pool
+	if curl -fsSI --retry 2 --max-time 60 -o /dev/null "$url/$first"; then
+	    fetch "$url" 5 || true
+	    break
+	fi
+    done
+    # Launchpad has every release, but is slow, drops connections and
+    # cannot resume.
+    fetch "$LAUNCHPAD" 10
     rm -f "$repo/.fetch"
     rm -f "$repo/.wanted"
 
