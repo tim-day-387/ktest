@@ -45,6 +45,8 @@ class ValidationError:
     check_name: str
     message: str
     remediation: Optional[str] = None
+    # Underlying error (e.g. from podman) when the check could not be run
+    detail: Optional[str] = None
 
 
 @dataclass

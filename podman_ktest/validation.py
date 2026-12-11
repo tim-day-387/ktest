@@ -46,6 +46,18 @@ def _run_validation_container(client, command, devices=None, mounts=None):
         return False, str(e)
 
 
+def _failure_detail(success, output):
+    """Return the error behind a validation container that failed to run.
+
+    A check fails either because the command ran and reported a problem, or
+    because podman could not run the container at all. The second case is
+    not explained by the check's own message, so keep the podman error.
+    """
+    if success:
+        return None
+    return output.strip() or None
+
+
 def _validate_podman_socket(client, podman_socket=None) -> Optional[ValidationError]:
     """Check that the podman socket is up and responding."""
     socket_url = get_podman_socket(podman_socket)
@@ -111,6 +123,7 @@ def _validate_root_image(client) -> Optional[ValidationError]:
             check_name="root_image",
             message=f"root image not found: {root_image}",
             remediation="Build it with: ./root_image create (or pk deploy)",
+            detail=_failure_detail(success, output),
         )
     return None
 
@@ -125,6 +138,7 @@ def _validate_kvm_exists(client) -> Optional[ValidationError]:
             check_name="kvm_exists",
             message="/dev/kvm does not exist",
             remediation="KVM support is required. Ensure your system supports virtualization and the kvm module is loaded.",
+            detail=_failure_detail(success, output),
         )
     return None
 
@@ -139,6 +153,7 @@ def _validate_kvm_permissions(client) -> Optional[ValidationError]:
             check_name="kvm_permissions",
             message="/dev/kvm is not readable/writable",
             remediation="Run: sudo chmod 666 /dev/kvm",
+            detail=_failure_detail(success, output),
         )
     return None
 
@@ -191,6 +206,7 @@ def _validate_host_directory(
                 check_name=check_name,
                 message=f"Failed to create {label} directory: {dir_path}",
                 remediation=f"Ensure the parent directory exists and is writable: {parent_dir}",
+                detail=_failure_detail(success, output),
             )
 
     return None
@@ -236,6 +252,7 @@ def _validate_ccache_writable(client, ccache_dir) -> Optional[ValidationError]:
             check_name="ccache_writable",
             message=f"ccache directory is not writable: {ccache_dir}",
             remediation=f"Fix permissions: chmod 777 {ccache_dir} (or rm -rf {ccache_dir}/* to clear stale cache)",
+            detail=_failure_detail(success, output),
         )
     return None
 
@@ -346,6 +363,8 @@ def valid_env(podman_socket=None, shared_filesystem=None):
         print()
         for error in errors:
             print(f"  [{error.check_name}] {error.message}")
+            if error.detail:
+                print(f"    Detail: {error.detail}")
             if error.remediation:
                 print(f"    Remediation: {error.remediation}")
             print()
