@@ -96,7 +96,10 @@ if [ "$HOSTING_MODE" = "github-pages" ]; then
         git config user.email \"john@ktest.com\"
 
 	# Clean old reviews
-	rm -f *.html *.json *.log *.css *.js
+	# Use find rather than a glob: the repository holds enough files
+	# that the expanded glob overflows the argument list limit.
+	find . -maxdepth 1 -type f '(' -name '*.html' -o -name '*.json' \
+		-o -name '*.log' -o -name '*.css' -o -name '*.js' ')' -delete
     "
 
     echo "GitHub Pages repository cloned successfully"
