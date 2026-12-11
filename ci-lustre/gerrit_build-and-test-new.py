@@ -118,6 +118,20 @@ def group_requirement_met(group):
     return os.path.exists(os.path.join(LUSTRE_SOURCE, requires))
 
 
+def run_recorded(storage_key):
+    """
+    Return True if metadata_store.json holds an entry for storage_key,
+    i.e. pk got as far as running the jobs and recording their results.
+    """
+    store_path = os.path.join(OUTPUT_DIR, "metadata_store.json")
+
+    try:
+        with open(store_path, "r") as f:
+            return storage_key in json.load(f)
+    except (IOError, json.JSONDecodeError):
+        return False
+
+
 def write_skipped_run(storage_key, change_id, subject, reason):
     """
     Record a branch group that was not run as a SKIP entry in
@@ -392,7 +406,20 @@ class Reviewer(object):
         output_args = f"--output {OUTPUT_DIR} --git-hash {git_hash} --change-id {change_id} --subject '{escaped_subject}'"
         command = f"cd {KTEST_DIR} && ./pk {socket_arg} --shared-filesystem /tmp --tarball-input job {job_name} {output_args}"
 
-        Reviewer.run_script(command, timeout_seconds=timeout_seconds)
+        _, returncode, _ = Reviewer.run_script(
+            command, timeout_seconds=timeout_seconds
+        )
+
+        # pk records every run it starts in metadata_store.json, under
+        # git_hash. No entry means it gave up before running anything
+        # (e.g. environment validation failed), so the caller must not
+        # count this revision as reviewed. A timed out run did start, and
+        # retrying it would only time out again.
+        if returncode == -1 or run_recorded(git_hash):
+            return True
+
+        logging.error(f"pk recorded no results for {git_hash}; will retry")
+        return False
 
     def checkout_patch(self, change):
         revision = change.get("current_revision")
@@ -433,9 +460,13 @@ class Reviewer(object):
         subject = subject[:90]
 
         self.checkout_patch(change)
-        self.run_tests("lustre-ci", change_id, revision, subject, self.patch_timeout)
+        ran = self.run_tests(
+            "lustre-ci", change_id, revision, subject, self.patch_timeout
+        )
 
         copy_static_site()
+
+        return ran
 
     def change_needs_review(self, change):
         """
@@ -480,8 +511,8 @@ class Reviewer(object):
         )
 
         self.podman_reset()
-        self.analyze_patch(change)
-        self.write_history(change["id"], current_revision)
+        if self.analyze_patch(change):
+            self.write_history(change["id"], current_revision)
 
     def update(self):
         self.check_for_branches()
@@ -519,7 +550,7 @@ class Reviewer(object):
         group_subject = f"[{group}] {subject}"[:90]
 
         self.podman_reset()
-        self.run_tests(
+        return self.run_tests(
             group, change_id, storage_key, group_subject, self.branch_group_timeout
         )
 
@@ -591,6 +622,8 @@ class Reviewer(object):
         if _now() - self.last_branch_review < self.branch_review_interval:
             return
 
+        all_ran = True
+
         for branch in self.poll_branch_heads(force=True):
             branch_name = branch["branch"]
             repo_url = branch["repo"]
@@ -618,19 +651,34 @@ class Reviewer(object):
                 # A gated group only runs when the branch carries the
                 # file it needs (e.g. copy-builtin for the config
                 # group); otherwise it gets a SKIP row for this commit.
+                # A group that pk never started stays out of the history,
+                # so the next pass picks it up again.
                 if not group_requirement_met(entry):
                     self.skip_branch_group(
                         branch_name, git_hash, subject, group, entry["requires"]
                     )
+                    ran = True
                 else:
                     self._debug(
                         f"Reviewing branch {branch_name} group {group} at commit {git_hash}"
                     )
-                    self.run_branch_group(branch_name, git_hash, subject, group)
+                    ran = self.run_branch_group(
+                        branch_name, git_hash, subject, group
+                    )
 
-                self.write_history(branch_name, f"{git_hash}_{group}")
+                if ran:
+                    self.write_history(branch_name, f"{git_hash}_{group}")
+                else:
+                    all_ran = False
+
                 copy_static_site()
                 self.git_commit_and_push()
+
+        # Leave the interval unarmed while a group is still owed a run, so
+        # the next update() retries it rather than waiting out the interval.
+        if not all_ran:
+            self._error("some branch groups did not run; will retry")
+            return
 
         self.last_branch_review = _now()
 
